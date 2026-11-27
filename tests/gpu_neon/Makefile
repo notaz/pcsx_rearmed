@@ -8,10 +8,18 @@ LDLIBS += `sdl-config --libs`
 
 PSX_GPU = ../../plugins/gpu_neon/psx_gpu
 CFLAGS += -I$(PSX_GPU) -I../../include
+
+ARCH ?= $(firstword $(subst -, ,$(shell $(CC) -dumpmachine)))
+
 ifdef NEON
+ifeq ($(ARCH),aarch64)
+CFLAGS += -DNEON_BUILD
+OBJ += psx_gpu_arm64_neon.o
+else
 CFLAGS += -mcpu=cortex-a8 -mfpu=neon -DNEON_BUILD
-ASFLAGS = $(CFLAGS)
 OBJ += psx_gpu_arm_neon.o
+endif
+ASFLAGS = $(CFLAGS)
 else
 CFLAGS += -DNEON_BUILD -DSIMD_BUILD
 OBJ += psx_gpu_simd.o

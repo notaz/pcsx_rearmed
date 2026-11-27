@@ -281,6 +281,8 @@ plugins/gpu_neon/psx_gpu_if.o: CFLAGS += -DNEON_BUILD -DTEXTURE_CACHE_4BPP -DTEX
 frontend/menu.o frontend/plugin_lib.o: CFLAGS += -DBUILTIN_GPU_NEON
  ifeq "$(HAVE_NEON_ASM)" "1"
  OBJS += plugins/gpu_neon/psx_gpu/psx_gpu_arm_neon.o
+ else ifneq (,$(filter $(ARCH),aarch64 arm64))
+ OBJS += plugins/gpu_neon/psx_gpu/psx_gpu_arm64_neon.o
  else
  OBJS += plugins/gpu_neon/psx_gpu/psx_gpu_simd.o
  plugins/gpu_neon/psx_gpu_if.o: CFLAGS += -DSIMD_BUILD

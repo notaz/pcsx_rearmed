@@ -43,4 +43,13 @@
 #define psx_gpu_span_edge_data_offset                     0x4200
 #define psx_gpu_span_b_offset_offset                      0x5200
 
+#define block_uv_offset                                   0x0
+#define block_r_offset                                    0x10
+#define block_g_offset                                    0x18
+#define block_b_offset                                    0x20
+#define block_draw_mask_bits_offset                       0x28
+#define block_fb_ptr_offset                               0x2c
+#define block_dither_offsets_offset                       0x30
+#define block_struct_size                                 0x40
+
 #endif /* __P_PSX_GPU_OFFSETS_H__ */

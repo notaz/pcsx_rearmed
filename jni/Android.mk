@@ -216,6 +216,8 @@ ifeq ($(HAVE_GPU_NEON),1)
   COREFLAGS   += -DNEON_BUILD -DTEXTURE_CACHE_4BPP -DTEXTURE_CACHE_8BPP -DGPU_NEON
   ifeq ($(TARGET_ARCH_ABI),armeabi-v7a)
     SOURCES_ASM += $(NEON_DIR)/psx_gpu/psx_gpu_arm_neon.S
+  else ifeq ($(TARGET_ARCH_ABI),arm64-v8a)
+    SOURCES_ASM += $(NEON_DIR)/psx_gpu/psx_gpu_arm64_neon.S
   else
     COREFLAGS   += -DSIMD_BUILD
     SOURCES_C   += $(NEON_DIR)/psx_gpu/psx_gpu_simd.c
