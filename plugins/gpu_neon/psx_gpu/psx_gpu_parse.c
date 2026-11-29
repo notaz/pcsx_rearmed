@@ -27,7 +27,7 @@ const u8 command_lengths[256] =
 	5,  5,  5,  5,  8,  8,  8,  8,  7,  7,  7,  7,  11, 11, 11, 11,  // 30
 	2,  2,  2,  2,  2,  2,  2,  2,  3,  3,  3,  3,  3,  3,  3,  3,   // 40
 	3,  3,  3,  3,  3,  3,  3,  3,  4,  4,  4,  4,  4,  4,  4,  4,   // 50
-	2,  2,  2,  2,  3,  3,  3,  3,  1,  1,  1,  1,  0,  0,  0,  0,   // 60
+	2,  2,  2,  2,  3,  3,  3,  3,  1,  1,  1,  1,  2,  2,  2,  2,   // 60
 	1,  1,  1,  1,  2,  2,  2,  2,  1,  1,  1,  1,  2,  2,  2,  2,   // 70
 	3,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,   // 80
 	0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,   // 90
@@ -600,6 +600,10 @@ u32 gpu_parse(psx_gpu_struct *psx_gpu, u32 *list, u32 size, u32 *ex_regs,
         gput_sum(cpu_cycles_sum, cpu_cycles, gput_sprite(1, 1));
         break;
       }
+
+      case 0x6C ... 0x6F:
+        textured_sprite(psx_gpu, list, 1, 1, &cpu_cycles_sum, &cpu_cycles);
+        break;
   
       case 0x70 ... 0x73:
       {        
@@ -1567,6 +1571,10 @@ u32 gpu_parse_enhanced(psx_gpu_struct *psx_gpu, u32 *list, u32 size, u32 *ex_reg
           do_sprite_enhanced(psx_gpu, x, y, 0, 0, 1, 1, list[0]);
         break;
       }
+
+      case 0x6C ... 0x6F:
+        textured_sprite_enh(psx_gpu, list, 1, 1, &cpu_cycles_sum, &cpu_cycles);
+        break;
   
       case 0x70 ... 0x73:
       {        

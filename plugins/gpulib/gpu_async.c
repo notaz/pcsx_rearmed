@@ -346,7 +346,8 @@ int gpu_async_do_cmd_list(struct psx_gpu *gpu, const uint32_t *list_data, int li
         h = LE16TOH(slist[7]) & 0x1FF;
         gput_sum(cyc_sum, cyc, gput_sprite(w, h));
         break;
-      case 0x68 ... 0x6b: gput_sum(cyc_sum, cyc, gput_sprite(1, 1));   break;
+      case 0x68 ... 0x6b:
+      case 0x6c ... 0x6f: gput_sum(cyc_sum, cyc, gput_sprite(1, 1));   break;
       case 0x70 ... 0x73:
       case 0x74 ... 0x77: gput_sum(cyc_sum, cyc, gput_sprite(8, 8));   break;
       case 0x78 ... 0x7b:
