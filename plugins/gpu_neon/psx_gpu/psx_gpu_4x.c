@@ -236,8 +236,29 @@ static void setup_sprite_untextured_4x(psx_gpu_struct *psx_gpu, s32 x, s32 y,
   setup_sprite_untextured(psx_gpu, x, y, u, v, width, height, color);
 }
 
+// same as setup_sprite_16bpp_split(), but each 8 texels take 4 blocks here
+#define SPRITE_16BPP_4X_MAX_WIDTH (8 * (MAX_BLOCKS_PER_ROW / 4 - 2))
+
+static void setup_sprite_16bpp_4x_split(psx_gpu_struct *psx_gpu, s32 x, s32 y,
+ s32 u, s32 v, s32 width, s32 height, u32 color)
+{
+  const s32 w = SPRITE_16BPP_4X_MAX_WIDTH;
+  while (width > w)
+  {
+    setup_sprite_16bpp_4x(psx_gpu, x, y, u, v, w, height, color);
+    x += w * 2;
+    u = (u + w) & 0xff;
+    width -= w;
+  }
+  setup_sprite_16bpp_4x(psx_gpu, x, y, u, v, width, height, color);
+}
+
 #define setup_sprite_blocks_switch_textured_4x(texture_mode)                   \
-  setup_sprite_##texture_mode##_4x                                             \
+  setup_sprite_sel_##texture_mode##_4x                                         \
+
+#define setup_sprite_sel_4bpp_4x  setup_sprite_4bpp_4x
+#define setup_sprite_sel_8bpp_4x  setup_sprite_8bpp_4x
+#define setup_sprite_sel_16bpp_4x setup_sprite_16bpp_4x_split
 
 #define setup_sprite_blocks_switch_untextured_4x(texture_mode)                 \
   setup_sprite_untextured_4x                                                   \

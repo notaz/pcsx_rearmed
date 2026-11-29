@@ -217,8 +217,8 @@ u32 texture_region_mask(s32 x1, s32 y1, s32 x2, s32 y2)
   if(coverage_x < 0)
     coverage_x = 0;
 
-  if(coverage_x > 31)
-    coverage_x = 31;
+  if(coverage_x > 15) // 16 texture pages across
+    coverage_x = 15;
 
   mask_down_right = ~(0xFFFFFFFF << (coverage_x + 1)) & 0xFFFF;
 
@@ -4179,9 +4179,34 @@ void setup_sprite_untextured(psx_gpu_struct *psx_gpu, s32 x, s32 y, s32 u,
   }
 }
 
+// A 16bpp sprite row is set up in one go, taking (width + (u & 7) + 7) / 8
+// blocks, so split wide sprites into columns to keep a row within the block
+// buffer. Normal games are unlikely to exceed this, but we don't want to crash
+// in case of garbage commands. The width is kept a multiple of 8 so that u
+// alignment doesn't change, -2 is for the partial blocks at the edges.
+#define SPRITE_16BPP_MAX_WIDTH (8 * (MAX_BLOCKS_PER_ROW - 2))
+
+static void setup_sprite_16bpp_split(psx_gpu_struct *psx_gpu, s32 x, s32 y,
+ s32 u, s32 v, s32 width, s32 height, u32 color)
+{
+  const s32 w = SPRITE_16BPP_MAX_WIDTH;
+  while (unlikely(width > w))
+  {
+    setup_sprite_16bpp(psx_gpu, x, y, u, v, w, height, color);
+    x += w;
+    u = (u + w) & 0xff;
+    width -= w;
+  }
+  setup_sprite_16bpp(psx_gpu, x, y, u, v, width, height, color);
+}
+
 
 #define setup_sprite_blocks_switch_textured(texture_mode)                      \
-  setup_sprite_##texture_mode                                                  \
+  setup_sprite_sel_##texture_mode                                              \
+
+#define setup_sprite_sel_4bpp  setup_sprite_4bpp
+#define setup_sprite_sel_8bpp  setup_sprite_8bpp
+#define setup_sprite_sel_16bpp setup_sprite_16bpp_split
 
 #define setup_sprite_blocks_switch_untextured(texture_mode)                    \
   setup_sprite_untextured                                                      \
