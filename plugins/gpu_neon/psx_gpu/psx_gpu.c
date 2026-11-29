@@ -482,8 +482,9 @@ void update_texture_8bpp_cache(psx_gpu_struct *psx_gpu)
 
 void flush_render_block_buffer(psx_gpu_struct *psx_gpu)
 {
-  if((psx_gpu->render_mode & RENDER_INTERLACE_ENABLED) &&
-   (psx_gpu->primitive_type == PRIMITIVE_TYPE_SPRITE))
+  if(unlikely((psx_gpu->render_mode & RENDER_INTERLACE_ENABLED) &&
+               psx_gpu->vram_out_ptr == psx_gpu->vram_ptr &&
+               psx_gpu->primitive_type == PRIMITIVE_TYPE_SPRITE))
   {
     u32 num_blocks_dest = 0;
     block_struct *block_src = psx_gpu->blocks; 
@@ -3132,7 +3133,8 @@ static void render_triangle_p(psx_gpu_struct *psx_gpu,
   spans += psx_gpu->num_spans;
 #endif
 
-  if(unlikely(psx_gpu->render_mode & RENDER_INTERLACE_ENABLED))
+  if(unlikely((psx_gpu->render_mode & RENDER_INTERLACE_ENABLED) &&
+               psx_gpu->vram_out_ptr == psx_gpu->vram_ptr))
   {
     u32 i;
 
@@ -4712,12 +4714,12 @@ void render_line(psx_gpu_struct *psx_gpu, vertex_struct *vertexes, u32 flags,
 
   if(double_resolution)
   {
-    x_a *= 2;
-    x_b *= 2;
-    y_a *= 2;
-    y_b *= 2;
-    delta_x *= 2;
-    delta_y *= 2;
+    x_a <<= psx_gpu->enhancement_shift_x;
+    x_b <<= psx_gpu->enhancement_shift_x;
+    y_a <<= psx_gpu->enhancement_shift_y;
+    y_b <<= psx_gpu->enhancement_shift_y;
+    delta_x <<= psx_gpu->enhancement_shift_x;
+    delta_y <<= psx_gpu->enhancement_shift_y;
   }
 
   flags &= ~RENDER_FLAGS_TEXTURE_MAP;
@@ -4925,7 +4927,8 @@ void render_block_fill(psx_gpu_struct *psx_gpu, u32 color, u32 x, u32 y,
   u32 pitch = 512 - (width / 2);
   u32 num_width;
 
-  if(psx_gpu->render_mode & RENDER_INTERLACE_ENABLED)
+  if(unlikely((psx_gpu->render_mode & RENDER_INTERLACE_ENABLED) &&
+               psx_gpu->vram_out_ptr == psx_gpu->vram_ptr))
   {
     pitch += 512;
     height /= 2;

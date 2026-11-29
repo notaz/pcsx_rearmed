@@ -215,6 +215,8 @@ typedef struct
   u32 force_dithering:1;
   u32 hack_disable_main:1;
   u32 hack_texture_adj:1;
+  u32 enhancement_shift_x:1;         // log2 of enhanced res. scale per axis
+  u32 enhancement_shift_y:1;
 
   // Align up to 64 byte boundary to keep the upcoming buffers cache line
   // aligned, also make reachable with single immediate addition

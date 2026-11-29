@@ -940,11 +940,13 @@ static int enhancement_enable(psx_gpu_struct *psx_gpu)
 {
   if (!psx_gpu->enhancement_current_buf_ptr)
     return 0;
+  u32 sx = psx_gpu->enhancement_shift_x;
+  u32 sy = psx_gpu->enhancement_shift_y;
   psx_gpu->vram_out_ptr = psx_gpu->enhancement_current_buf_ptr;
-  psx_gpu->viewport_start_x = psx_gpu->saved_viewport_start_x * 2;
-  psx_gpu->viewport_start_y = psx_gpu->saved_viewport_start_y * 2;
-  psx_gpu->viewport_end_x = psx_gpu->saved_viewport_end_x * 2 + 1;
-  psx_gpu->viewport_end_y = psx_gpu->saved_viewport_end_y * 2 + 1;
+  psx_gpu->viewport_start_x = psx_gpu->saved_viewport_start_x << sx;
+  psx_gpu->viewport_start_y = psx_gpu->saved_viewport_start_y << sy;
+  psx_gpu->viewport_end_x = (psx_gpu->saved_viewport_end_x << sx) + sx;
+  psx_gpu->viewport_end_y = (psx_gpu->saved_viewport_end_y << sy) + sy;
   if (psx_gpu->viewport_end_x - psx_gpu->viewport_start_x + 1 > 1024)
     psx_gpu->viewport_end_x = psx_gpu->viewport_start_x + 1023;
   //psx_gpu->uvrgb_phase = 0x7fff;
@@ -952,25 +954,17 @@ static int enhancement_enable(psx_gpu_struct *psx_gpu)
 }
 
 #define shift_vertices3(v) { \
-  v[0]->x <<= 1; \
-  v[0]->y <<= 1; \
-  v[1]->x <<= 1; \
-  v[1]->y <<= 1; \
-  v[2]->x <<= 1; \
-  v[2]->y <<= 1; \
-}
-
-#define unshift_vertices3(v) { \
-  v[0]->x >>= 1; \
-  v[0]->y >>= 1; \
-  v[1]->x >>= 1; \
-  v[1]->y >>= 1; \
-  v[2]->x >>= 1; \
-  v[2]->y >>= 1; \
+  v[0]->x <<= psx_gpu->enhancement_shift_x; \
+  v[0]->y <<= psx_gpu->enhancement_shift_y; \
+  v[1]->x <<= psx_gpu->enhancement_shift_x; \
+  v[1]->y <<= psx_gpu->enhancement_shift_y; \
+  v[2]->x <<= psx_gpu->enhancement_shift_x; \
+  v[2]->y <<= psx_gpu->enhancement_shift_y; \
 }
 
 #define shift_triangle_area() \
-  psx_gpu->triangle_area *= 4
+  psx_gpu->triangle_area <<= \
+    psx_gpu->enhancement_shift_x + psx_gpu->enhancement_shift_y
 
 #ifndef NEON_BUILD
 void scale2x_tiles8(void *dst, const void *src, int w8, int h)
@@ -1066,9 +1060,9 @@ static u32 uv_hack(psx_gpu_struct *psx_gpu, const vertex_struct *vertex_ptrs)
     if (vertex_ptrs[i].y == vertex_ptrs[j].y)// && vertex_ptrs[k].y < vertex_ptrs[j].y)
       have_bottom_edge = 1;
   }
-  if (have_right_edge && bad_u)
+  if (have_right_edge && bad_u && psx_gpu->enhancement_shift_x)
     hacks |= AHACK_TEXTURE_ADJ_U;
-  if (have_bottom_edge && bad_v)
+  if (have_bottom_edge && bad_v && psx_gpu->enhancement_shift_y)
     hacks |= AHACK_TEXTURE_ADJ_V;
   return hacks;
 }
@@ -1265,10 +1259,10 @@ u32 gpu_parse_enhanced(psx_gpu_struct *psx_gpu, u32 *list, u32 size, u32 *ex_reg
         }
 
         psx_gpu->vram_out_ptr = select_enhancement_buf_by_index(psx_gpu, i1);
-        x *= 2;
-        y *= 2;
-        width *= 2;
-        height *= 2;
+        x <<= psx_gpu->enhancement_shift_x;
+        y <<= psx_gpu->enhancement_shift_y;
+        width <<= psx_gpu->enhancement_shift_x;
+        height <<= psx_gpu->enhancement_shift_y;
         render_block_fill_enh(psx_gpu, color, x, y, width, height);
         break;
       }

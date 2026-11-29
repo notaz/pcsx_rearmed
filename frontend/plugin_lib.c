@@ -358,10 +358,10 @@ static void pl_vout_flip(const void *vram_, int vram_ofs, int bgr24,
 	void (*blit)(void *dst, const void *src, int bytes);
 	unsigned char *dest = pl_vout_buf;
 	const unsigned char *vram = vram_;
+	int enhres = w > psx_w || h > psx_h;
 	int dstride = pl_vout_w, h1;
 	int sstride = 2048;
 	int h_full = pl_vout_h;
-	int enhres = w > psx_w;
 	int xoffs = 0, doffs;
 	int hwrapped;
 
@@ -574,7 +574,7 @@ static int dispmode_doubleres(void)
 		return 0;
 
 	dispmode_default();
-	pl_rearmed_cbs.gpu_neon.enhancement_enable = 1;
+	pl_rearmed_cbs.gpu_neon.enhancement_enable = 3;
 	snprintf(hud_msg, sizeof(hud_msg), "double resolution");
 	return 1;
 }

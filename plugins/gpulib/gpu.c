@@ -1240,7 +1240,7 @@ void GPUrearmedCallbacks(const struct rearmed_cbs *cbs)
   if (gpu.state.allow_interlace > 1)
     gpu.state.allow_interlace = (cbs->gpu_hacks & GPU_HACK_NEEDS_INTERLACE) ? 3 : 2;
   gpu.state.enhancement_enable = cbs->gpu_neon.enhancement_enable;
-  gpu.state.enhancement_active = 0;
+  gpu.state.enhancement_active = gpu.state.enhancement_was_active = 0;
   gpu.state.downscale_enable = cbs->scale_hires;
   gpu.state.use_alternative_flip = cbs->alt_flip;
   gpu.state.screen_centering_type_default = cbs->screen_centering_type_default;
