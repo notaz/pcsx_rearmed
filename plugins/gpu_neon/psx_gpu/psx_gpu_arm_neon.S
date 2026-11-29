@@ -956,12 +956,12 @@ function(compute_all_gradients)
   setup_spans_load_b();                                                        \
   sub y_a, y_a, #1;                                                            \
                                                                                \
-  ldrh temp, [psx_gpu, #psx_gpu_viewport_start_y_offset];                      \
+  ldrsh temp, [psx_gpu, #psx_gpu_viewport_start_y_offset];                     \
   subs temp, temp, y_c;                                                        \
   subgt height, height, temp;                                                  \
   setup_spans_up_decrement_##alternate_active();                               \
                                                                                \
-  ldrh temp, [psx_gpu, #psx_gpu_viewport_end_y_offset];                        \
+  ldrsh temp, [psx_gpu, #psx_gpu_viewport_end_y_offset];                       \
   subs clip, y_a, temp;                                                        \
   ble 0f;                                                                      \
                                                                                \
@@ -973,12 +973,13 @@ function(compute_all_gradients)
   cmp height, #0;                                                              \
   ble 1f;                                                                      \
                                                                                \
-  orr temp, y_a, y_a, lsl #16;                                                 \
-  cmp height, #512;                                                            \
+  pkhbt temp, y_a, y_a, lsl #16;                                               \
+  sub y_a, y_a, #2;                                                            \
   sub temp, temp, #(1 << 16);                                                  \
+  pkhbt y_a, y_a, y_a, lsl #16;                                                \
+  cmp height, #512;                                                            \
+  sub y_a, y_a, #(1 << 16);                                                    \
   movgt height, #512;                                                          \
-  sub y_a, temp, #2;                                                           \
-  sub y_a, y_a, #(2 << 16);                                                    \
   vmov y_x4, temp, y_a;                                                        \
                                                                                \
   vaddw.s32 edges_xy, edges_xy, edges_dx_dy;                                   \
@@ -1147,11 +1148,11 @@ function(setup_spans_up_down)
   setup_spans_load_b()
   sub y_a, y_a, #1
 
-  ldrh temp, [psx_gpu, #psx_gpu_viewport_start_y_offset]
+  ldrsh temp, [psx_gpu, #psx_gpu_viewport_start_y_offset]
   subs temp, temp, y_b
   subgt height_minor_a, height_minor_a, temp
 
-  ldrh temp, [psx_gpu, #psx_gpu_viewport_end_y_offset]
+  ldrsh temp, [psx_gpu, #psx_gpu_viewport_end_y_offset]
   subs clip, y_a, temp
   ble 0f
 
@@ -1163,10 +1164,13 @@ function(setup_spans_up_down)
   cmp height_minor_a, #0
   ble 3f
 
-  orr temp, y_a, y_a, lsl #16
+  pkhbt temp, y_a, y_a, lsl #16
+  sub y_a, y_a, #2
   sub temp, temp, #(1 << 16)
-  sub y_a, temp, #2
-  sub y_a, y_a, #(2 << 16)
+  pkhbt y_a, y_a, y_a, lsl #16
+  cmp height_minor_a, #512
+  sub y_a, y_a, #(1 << 16)
+  movgt height_minor_a, #512
   vmov y_x4, temp, y_a
 
   vaddw.s32 edges_xy, edges_xy, edges_dx_dy
@@ -1196,12 +1200,12 @@ function(setup_spans_up_down)
   
   setup_spans_load_b()
 
-  ldrh temp, [psx_gpu, #psx_gpu_viewport_end_y_offset]
+  ldrsh temp, [psx_gpu, #psx_gpu_viewport_end_y_offset]
   subs y_c, y_c, temp
   subgt height_minor_b, height_minor_b, y_c
   addgt height_minor_b, height_minor_b, #1
 
-  ldrh temp, [psx_gpu, #psx_gpu_viewport_start_y_offset]
+  ldrsh temp, [psx_gpu, #psx_gpu_viewport_start_y_offset]
   subs clip, temp, y_a
   ble 0f
 
@@ -1214,7 +1218,9 @@ function(setup_spans_up_down)
   ble 1f
 
   orr temp, y_a, y_a, lsl #16
+  cmp height_minor_b, #512
   add temp, temp, #(1 << 16) 
+  movgt height_minor_b, #512
   add y_a, temp, #2
   add y_a, y_a, #(2 << 16)
   vmov y_x4, temp, y_a
@@ -1234,11 +1240,12 @@ function(setup_spans_up_down)
   subs height_minor_b, height_minor_b, #4
   bhi 2b
 
+ 6:
   nop
   ldr temp, [psx_gpu, #psx_gpu_hacks_active_offset]
   tst temp, #(AHACK_TEXTURE_ADJ_U | AHACK_TEXTURE_ADJ_V)
   beq 1f
-  add temp, span_uvrg_offset, height, lsl #4
+  add temp, span_uvrg_offset, height_minor_b, lsl #4
   vldr uv, [temp, #(-16*2)]
   vstr uv, [temp, #(-16)]
 
@@ -1257,7 +1264,7 @@ function(setup_spans_up_down)
   add temp, temp, height_minor_b
   strh temp, [psx_gpu, #psx_gpu_num_spans_offset]
   bne 2b
-  bal 1b
+  bal 6b
 
 #undef span_uvrg_offset
 #undef span_edge_data
@@ -3516,6 +3523,7 @@ function(shade_blocks_textured_unmodulated_direct)
   bne 0b
 
  1:
+  vorr.u16 pixels, pixels, msb_mask
   vorr.u16 draw_mask_combined, draw_mask, zero_mask
   vbif.u16 fb_pixels_next, pixels, draw_mask_combined
 
@@ -3789,6 +3797,7 @@ function(blend_blocks_##texturing##_average_##mask_evaluate)                   \
   vbic.u16 pixels_no_msb, pixels_next, d128_0x8000;                            \
   vand.u16 blend_pixels_next, blend_pixels_next, d128_0x0421;                  \
   vsub.u16 blend_pixels_next, pixels_no_msb, blend_pixels_next;                \
+  blend_blocks_average_mask_set_##mask_evaluate();                             \
   vbic.u16 fb_pixels_no_msb, fb_pixels_next, d128_0x8000;                      \
                                                                                \
   bal 3b                                                                       \
