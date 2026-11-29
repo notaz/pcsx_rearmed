@@ -15,7 +15,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#ifdef HAVE_SDL
 #include "SDL.h"
+#endif
 //#include "common.h"
 
 #include "../../plugins/gpulib/gpu.h"
@@ -103,6 +105,7 @@ void clear_stats(void)
   false_modulated_blocks = 0;
 }
 
+#ifdef HAVE_SDL
 void update_screen(psx_gpu_struct *psx_gpu, SDL_Surface *screen)
 {
   u32 x, y;
@@ -121,6 +124,7 @@ void update_screen(psx_gpu_struct *psx_gpu, SDL_Surface *screen)
 
   SDL_Flip(screen);
 }
+#endif
 
 #ifdef NEON_BUILD
 
@@ -134,14 +138,16 @@ void update_screen(psx_gpu_struct *psx_gpu, SDL_Surface *screen)
 int main(int argc, char *argv[])
 {
   psx_gpu_struct *psx_gpu = &_psx_gpu;
+#ifdef HAVE_SDL
   SDL_Surface *screen = NULL;
   SDL_Event event;
+  u32 no_display = 0;
+#endif
 
   u32 *list;
   int size;
   FILE *state_file;
   FILE *list_file;
-  u32 no_display = 0;
   s32 dummy0 = 0;
   s32 dummy1 = 0;
   u32 dummy2 = 0;
@@ -154,8 +160,10 @@ int main(int argc, char *argv[])
     return 1;
   }
 
+#ifdef HAVE_SDL
   if((argc == 5) && !strcmp(argv[4], "-n"))
     no_display = 1;
+#endif
   
   state_file = fopen(argv[1], "rb");
   r = fread(&state_pre, 1, sizeof(gpu_dump_struct), state_file);
@@ -181,7 +189,8 @@ int main(int argc, char *argv[])
   fread(list, 1, size, list_file);
   fclose(list_file);
  
-  if(no_display == 0) 
+#ifdef HAVE_SDL
+  if(no_display == 0)
   {
     SDL_Init(SDL_INIT_EVERYTHING);
     screen = SDL_SetVideoMode(1024, 512, 32, 0);
@@ -191,6 +200,7 @@ int main(int argc, char *argv[])
       return 1;
     }
   }
+#endif
 
 #ifdef NEON_BUILD
   u16 *vram_ptr;
@@ -263,15 +273,17 @@ int main(int argc, char *argv[])
 
   for(i = 0; i < 1024 * 512; i++)
   {
-    if((psx_gpu->vram_ptr[i] & 0x7FFF) != (vram_post[i] & 0x7FFF))
+    if(psx_gpu->vram_ptr[i] != vram_post[i])
     {
-      printf("(%d %d %d) vs (%d %d %d) at (%d %d)\n",
+      printf("(%d %d %d %d) vs (%d %d %d %d) at (%d %d)\n",
        psx_gpu->vram_ptr[i] & 0x1F,
        (psx_gpu->vram_ptr[i] >> 5) & 0x1F,
        (psx_gpu->vram_ptr[i] >> 10) & 0x1F,
+       psx_gpu->vram_ptr[i] >> 15,
        vram_post[i] & 0x1F,
        (vram_post[i] >> 5) & 0x1F,
-       (vram_post[i] >> 10) & 0x1F, i % 1024, i / 1024);
+       (vram_post[i] >> 10) & 0x1F,
+       vram_post[i] >> 15, i % 1024, i / 1024);
 
       mismatches++;
     }
@@ -348,6 +360,7 @@ int main(int argc, char *argv[])
 
   fflush(stdout);
 
+#ifdef HAVE_SDL
   if(no_display == 0)
   {
     while(1)
@@ -367,6 +380,7 @@ int main(int argc, char *argv[])
       SDL_Delay(20);
     }
   }
+#endif
 
   return (mismatches != 0);
 }

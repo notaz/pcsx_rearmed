@@ -3,8 +3,10 @@ CFLAGS += -DTEXTURE_CACHE_4BPP -DTEXTURE_CACHE_8BPP -DGPU_NEON
 CFLAGS += -Wall -ggdb
 CFLAGS += -fno-strict-aliasing
 
-CFLAGS += `sdl-config --cflags`
+ifdef SDL
+CFLAGS += -DHAVE_SDL `sdl-config --cflags`
 LDLIBS += `sdl-config --libs`
+endif
 
 PSX_GPU = ../../plugins/gpu_neon/psx_gpu
 CFLAGS += -I$(PSX_GPU) -I../../include
@@ -32,10 +34,14 @@ vpath %.c $(PSX_GPU) ../../plugins/gpulib
 vpath %.S $(PSX_GPU)
 OBJ += psx_gpu_main.o prim.o
 
-all: psx_gpu
+all: psx_gpu psx_gpu_rand
 
 psx_gpu: $(OBJ)
 	$(CC) -o $@ $(CFLAGS) $^ $(LDFLAGS) $(LDLIBS)
 
+# random command list test, see psx_rand_check.sh
+psx_gpu_rand: psx_gpu_rand.o $(filter-out psx_gpu_main.o,$(OBJ))
+	$(CC) -o $@ $(CFLAGS) $^ $(LDFLAGS)
+
 clean:
-	$(RM) psx_gpu *.o
+	$(RM) psx_gpu psx_gpu_rand *.o

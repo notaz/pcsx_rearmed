@@ -2909,6 +2909,8 @@ void shade_blocks_unshaded_untextured_direct(psx_gpu_struct *psx_gpu)
   gvsubq_u16(blend_pixels, pixels_no_msb, blend_pixels);                       \
   gvbicq(fb_pixels_no_msb, framebuffer_pixels, d128_0x8000);                   \
   gvhaddq_u16(blend_pixels, fb_pixels_no_msb, blend_pixels);                   \
+  /* the subtraction above can wrap and hadd can then set bit 15 */            \
+  gvbicq(blend_pixels, blend_pixels, d128_0x8000);                             \
 }                                                                              \
 
 #define blend_blocks_add()                                                     \

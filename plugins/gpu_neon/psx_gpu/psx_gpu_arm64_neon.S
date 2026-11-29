@@ -1944,6 +1944,9 @@ function(shade_blocks_unshaded_untextured_direct)
   cmlt bb_blend_mask.8h, \source\().8h, #0
   orr bb_blend_pixels.8h, #0x80, lsl #8
   bif bb_blend_pixels.16b, \source\().16b, bb_blend_mask.16b
+.else
+  // the averaging can wrap and set bit 15, which must come from mask_msb only
+  bic bb_blend_pixels.8h, #0x80, lsl #8
 .endif
 .endm
 

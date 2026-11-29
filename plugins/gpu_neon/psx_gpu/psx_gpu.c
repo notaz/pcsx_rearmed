@@ -5074,7 +5074,9 @@ void initialize_psx_gpu(psx_gpu_struct *psx_gpu, u16 *vram)
   psx_gpu->dirty_textures_8bpp_alternate_mask = 0xFFFFFFFF;
   psx_gpu->viewport_mask = 0;
   psx_gpu->current_texture_page = 0;
-  psx_gpu->current_texture_mask = 0;
+  // texture page 0 (4bpp) is selected according to texture_settings below,
+  // so the texture cache state has to match that
+  psx_gpu->current_texture_mask = 1;
   psx_gpu->last_8bpp_texture_page = 0;
 
   psx_gpu->clut_settings = 0;
@@ -5087,8 +5089,8 @@ void initialize_psx_gpu(psx_gpu_struct *psx_gpu, u16 *vram)
   psx_gpu->vram_ptr = vram;
   psx_gpu->vram_out_ptr = vram;
 
-  psx_gpu->texture_page_base = psx_gpu->vram_ptr;
-  psx_gpu->texture_page_ptr = psx_gpu->vram_ptr;
+  psx_gpu->texture_page_base = psx_gpu->texture_4bpp_cache[0];
+  psx_gpu->texture_page_ptr = psx_gpu->texture_4bpp_cache[0];
   psx_gpu->clut_ptr = psx_gpu->vram_ptr;
 
   psx_gpu->viewport_start_x = psx_gpu->viewport_start_y = 0;

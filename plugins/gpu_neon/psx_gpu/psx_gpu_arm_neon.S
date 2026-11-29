@@ -3677,7 +3677,9 @@ function(shade_blocks_unshaded_untextured_direct)
   
 #define blend_blocks_average_set_blend_mask_untextured(source)                 \
 
+// the averaging can wrap and set bit 15, which must come from mask_msb only
 #define blend_blocks_average_set_stp_bit_untextured()                          \
+  vbic.u16 blend_pixels, #0x8000                                               \
 
 #define blend_blocks_average_combine_untextured(source)                        \
 
