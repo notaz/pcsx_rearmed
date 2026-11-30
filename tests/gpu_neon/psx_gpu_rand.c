@@ -44,7 +44,6 @@ static struct {
   int no_far;        // no vertices far from the current area
   int no_lines;
   int no_dither;
-  int no_hack;       // no enhancement texture adjust hack
   int no_ilace;
   int no_ext;        // no extended scanouts for single axis enhancement
   int stop_batch;
@@ -338,7 +337,6 @@ static void usage(const char *argv0)
     "  -F         no vertices far from the current drawing area\n"
     "  -l         no lines\n"
     "  -d         no dithering\n"
-    "  -t         no enhancement texture adjust hack\n"
     "  -i         no interlace\n"
     "  -x         no extended scanouts for single axis enhancement\n"
     "  -s <n>     stop after batch n, print its command list to stderr\n"
@@ -357,13 +355,12 @@ int main(int argc, char *argv[])
   s32 dummy0 = 0, dummy1 = 0;
   u32 dummy2 = 0;
 
-  while ((c = getopt(argc, argv, "e:Fldtixs:c:o:E:")) != -1) {
+  while ((c = getopt(argc, argv, "e:Fldixs:c:o:E:")) != -1) {
     switch (c) {
     case 'e': opt.enhanced = atoi(optarg) & 3; break;
     case 'F': opt.no_far = 1; break;
     case 'l': opt.no_lines = 1; break;
     case 'd': opt.no_dither = 1; break;
-    case 't': opt.no_hack = 1; break;
     case 'i': opt.no_ilace = 1; break;
     case 'x': opt.no_ext = 1; break;
     case 's': opt.stop_batch = atoi(optarg); break;
@@ -401,7 +398,6 @@ int main(int argc, char *argv[])
       return 1;
     }
     egpu.enhancement_buf_ptr += 4096 / 2;
-    egpu.hack_texture_adj = rndr(2);
     egpu.hack_disable_main = chance(20);
   }
 
@@ -423,10 +419,8 @@ int main(int argc, char *argv[])
     }
     if (opt.enhanced && (b == 0 || chance(20)))
       new_scanout();
-    if (opt.enhanced && chance(10)) {
-      egpu.hack_texture_adj = chance(70);
+    if (opt.enhanced && chance(10))
       egpu.hack_disable_main = chance(10);
-    }
     if (chance(10)) {
       egpu.allow_dithering = chance(70);
       egpu.force_dithering = chance(30);
@@ -437,8 +431,6 @@ int main(int argc, char *argv[])
     }
     if (opt.no_dither)
       egpu.allow_dithering = egpu.force_dithering = 0;
-    if (opt.no_hack)
-      egpu.hack_texture_adj = 0;
     if (opt.no_ilace)
       egpu.render_mode &= ~(RENDER_INTERLACE_ENABLED|RENDER_INTERLACE_ODD);
 

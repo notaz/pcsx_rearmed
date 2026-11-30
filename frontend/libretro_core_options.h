@@ -659,20 +659,6 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       },
       "disabled",
    },
-   {
-      "pcsx_rearmed_neon_enhancement_tex_adj_v2",
-      "(GPU) Enhanced Resolution Texture Adjustment",
-      "Enh. Res. Texture Fixup",
-      "('Enhanced Resolution' Hack) Solves some texturing issues in some games in Enhanced Resolution mode. May cause a small performance hit.",
-      NULL,
-      "gpu_neon",
-      {
-         { "disabled", NULL },
-         { "enabled",  NULL },
-         { NULL, NULL },
-      },
-      "enabled",
-   },
 #endif /* GPU_NEON */
 #ifdef GPU_PEOPS
    {

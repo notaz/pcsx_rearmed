@@ -21,9 +21,6 @@
 
 #define SPAN_DATA_BLOCKS_SIZE 32
 
-#define AHACK_TEXTURE_ADJ_U   (1 << 0)
-#define AHACK_TEXTURE_ADJ_V   (1 << 1)
-
 #ifndef __ASSEMBLER__
 
 #include "vector_types.h"
@@ -199,7 +196,9 @@ typedef struct
   // enhancement stuff
   u16 *enhancement_buf_ptr;          // main alloc
   u16 *enhancement_current_buf_ptr;  // offset into above, 4 bufs
-  u32 hacks_active;                  // AHACK_TEXTURE_ADJ_U ...
+  u8 enhancement_shift_x;            // log2 of enhanced res. scale per axis
+  u8 enhancement_shift_y;
+  u16 unused2;
   u32 saved_hres;
   s16 saved_viewport_start_x;
   s16 saved_viewport_start_y;
@@ -214,9 +213,6 @@ typedef struct
   u32 allow_dithering:1;
   u32 force_dithering:1;
   u32 hack_disable_main:1;
-  u32 hack_texture_adj:1;
-  u32 enhancement_shift_x:1;         // log2 of enhanced res. scale per axis
-  u32 enhancement_shift_y:1;
 
   // Align up to 64 byte boundary to keep the upcoming buffers cache line
   // aligned, also make reachable with single immediate addition
@@ -282,9 +278,6 @@ u32 texture_region_mask(s32 x1, s32 y1, s32 x2, s32 y2);
 void update_texture_8bpp_cache(psx_gpu_struct *psx_gpu);
 void flush_render_block_buffer(psx_gpu_struct *psx_gpu);
 
-void setup_blocks_uv_adj_hack(psx_gpu_struct *psx_gpu, block_struct *block,
-    edge_data_struct *span_edge_data, vec_4x32u *span_uvrg_offset);
-
 void initialize_psx_gpu(psx_gpu_struct *psx_gpu, u16 *vram);
 u32 gpu_parse(psx_gpu_struct *psx_gpu, u32 *list, u32 size, u32 *ex_regs,
  s32 *cpu_cycles_sum_out, s32 *cpu_cycles_last, u32 *last_command);
@@ -292,6 +285,9 @@ u32 gpu_parse(psx_gpu_struct *psx_gpu, u32 *list, u32 size, u32 *ex_regs,
 void triangle_benchmark(psx_gpu_struct *psx_gpu);
 
 void compute_all_gradients(psx_gpu_struct * __restrict__ psx_gpu,
+ const vertex_struct * __restrict__ a, const vertex_struct * __restrict__ b,
+ const vertex_struct * __restrict__ c);
+void compute_all_gradients_enhanced(psx_gpu_struct * __restrict__ psx_gpu,
  const vertex_struct * __restrict__ a, const vertex_struct * __restrict__ b,
  const vertex_struct * __restrict__ c);
 

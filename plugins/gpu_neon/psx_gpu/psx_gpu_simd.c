@@ -1408,12 +1408,6 @@ void compute_all_gradients(psx_gpu_struct * __restrict__ psx_gpu,
       setup_spans_set_x4(alternate, down, alternate_active);                   \
       height -= 4;                                                             \
     } while(height > 0);                                                       \
-    if (psx_gpu->hacks_active & (AHACK_TEXTURE_ADJ_U | AHACK_TEXTURE_ADJ_V))   \
-    {                                                                          \
-      vec_2x32u tmp;                                                           \
-      gvld1_u64(tmp, &span_uvrg_offset[height - 2]);                           \
-      gvst1_u64(tmp, &span_uvrg_offset[height - 1]);                           \
-    }                                                                          \
   }                                                                            \
 
 
@@ -1464,12 +1458,6 @@ void compute_all_gradients(psx_gpu_struct * __restrict__ psx_gpu,
     {                                                                          \
       setup_spans_set_x4(alternate, up, alternate_active);                     \
       height -= 4;                                                             \
-    }                                                                          \
-    if (psx_gpu->hacks_active & AHACK_TEXTURE_ADJ_V)                           \
-    {                                                                          \
-      vec_2x32u tmp;                                                           \
-      gvld1_u64(tmp, &psx_gpu->span_uvrg_offset[1]);                           \
-      gvst1_u64(tmp, &psx_gpu->span_uvrg_offset[0]);                           \
     }                                                                          \
   }                                                                            \
 
@@ -1732,12 +1720,6 @@ void setup_spans_up_down(psx_gpu_struct *psx_gpu, vertex_struct *v_a,
     {
       setup_spans_set_x4(none, down, no);
       height_minor_b -= 4;
-    }
-    if (psx_gpu->hacks_active & (AHACK_TEXTURE_ADJ_U | AHACK_TEXTURE_ADJ_V))
-    {
-      vec_2x32u tmp;
-      gvld1_u64(tmp, &span_uvrg_offset[height_minor_b - 2]);
-      gvst1_u64(tmp, &span_uvrg_offset[height_minor_b - 1]);
     }
   }
 }
@@ -2181,15 +2163,6 @@ void setup_spans_up_down(psx_gpu_struct *psx_gpu, vertex_struct *v_a,
 #define setup_blocks_store_draw_mask_untextured_direct(_block, bits)           \
   (void)(_block)                                                               \
 
-#define setup_blocks_uv_adj_hack_untextured(_block, edge_data, uvrg_offset)    \
-
-#define setup_blocks_uv_adj_hack_textured(_block, edge_data, uvrg_offset)      \
-{                                                                              \
-  u32 m_ = AHACK_TEXTURE_ADJ_U | AHACK_TEXTURE_ADJ_V;                          \
-  if (unlikely(psx_gpu->hacks_active & m_))                                    \
-    setup_blocks_uv_adj_hack(psx_gpu, _block, edge_data, (void *)uvrg_offset); \
-}                                                                              \
-
 #define setup_blocks_add_blocks_indirect()                                     \
   num_blocks += span_num_blocks;                                               \
                                                                                \
@@ -2249,8 +2222,6 @@ void setup_spans_up_down(psx_gpu_struct *psx_gpu, vertex_struct *v_a,
       setup_blocks_store_##shading##_##texturing(sw, dithering, target, edge); \
       setup_blocks_store_draw_mask_##texturing##_##target(block,               \
        span_edge_data->right_mask);                                            \
-      setup_blocks_uv_adj_hack_##texturing(block, span_edge_data,              \
-          span_uvrg_offset);                                                   \
                                                                                \
       block++;                                                                 \
     }                                                                          \

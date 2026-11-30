@@ -1174,8 +1174,6 @@ static void setup_spans_debug_check(psx_gpu_struct *psx_gpu,
       setup_spans_set_x4(alternate, down, alternate_active);                   \
       height -= 4;                                                             \
     } while(height > 0);                                                       \
-    if (psx_gpu->hacks_active & (AHACK_TEXTURE_ADJ_U | AHACK_TEXTURE_ADJ_V))   \
-      span_uvrg_offset[height - 1].low = span_uvrg_offset[height - 2].low;     \
   }                                                                            \
 
 
@@ -1229,8 +1227,6 @@ static void setup_spans_debug_check(psx_gpu_struct *psx_gpu,
       setup_spans_set_x4(alternate, up, alternate_active);                     \
       height -= 4;                                                             \
     }                                                                          \
-    if (psx_gpu->hacks_active & AHACK_TEXTURE_ADJ_V)                           \
-      psx_gpu->span_uvrg_offset[0].low = psx_gpu->span_uvrg_offset[1].low;     \
   }                                                                            \
 
 #define index_left  0
@@ -1467,52 +1463,12 @@ void setup_spans_up_down(psx_gpu_struct *psx_gpu, vertex_struct *v_a,
       setup_spans_set_x4(none, down, no);
       height_minor_b -= 4;
     }
-    if (psx_gpu->hacks_active & (AHACK_TEXTURE_ADJ_U | AHACK_TEXTURE_ADJ_V))
-    {
-      span_uvrg_offset[height_minor_b - 1].low =
-        span_uvrg_offset[height_minor_b - 2].low;
-    }
   }
 
   left_split_triangles++;
 }
 
 #endif
-
-// this is some hacky mess, can this be improved somehow?
-// ideally change things to not have to do this hack at all
-noinline void setup_blocks_uv_adj_hack(psx_gpu_struct *psx_gpu, block_struct *block,
-    edge_data_struct *span_edge_data, vec_4x32u *span_uvrg_offset)
-{
-  size_t span_i = span_uvrg_offset - psx_gpu->span_uvrg_offset;
-  if (span_i != 0 && span_i != psx_gpu->num_spans - 1
-      && !(psx_gpu->hacks_active & AHACK_TEXTURE_ADJ_U))
-    return;
-  u32 num_blocks = span_edge_data->num_blocks - 1;
-  s32 offset = __builtin_ctz(span_edge_data->right_mask | 0x100) - 1;
-  s32 toffset = 8 * num_blocks + offset - 1;
-  if (toffset < 0 && !(psx_gpu->hacks_active & AHACK_TEXTURE_ADJ_U))
-    return;
-
-  toffset += span_edge_data->left_x;
-  s32 u_dx = psx_gpu->uvrg_dx.low.e[0];
-  s32 v_dx = psx_gpu->uvrg_dx.low.e[1];
-  u32 u = span_uvrg_offset->low.e[0];
-  u32 v = span_uvrg_offset->low.e[1];
-  u += u_dx * toffset;
-  v += v_dx * toffset;
-  u = (u >> 16) & psx_gpu->texture_mask_width;
-  v = (v >> 16) & psx_gpu->texture_mask_height;
-  if (!(psx_gpu->render_state_base & (TEXTURE_MODE_16BPP << 8))) {
-    // 4bpp 8bpp are swizzled
-    u32 u_ = u;
-    u = (u & 0x0f) | ((v & 0x0f) << 4);
-    v = (v & 0xf0) | (u_ >> 4);
-  }
-  assert(offset >= 0);
-  //assert(block->uv.e[offset] == ((v << 8) | u));
-  block->uv.e[offset] = (v << 8) | u;
-}
 
 #define dither_table_entry_normal(value)                                       \
   (value)                                                                      \
@@ -1922,15 +1878,6 @@ noinline void setup_blocks_uv_adj_hack(psx_gpu_struct *psx_gpu, block_struct *bl
 
 #define setup_blocks_store_draw_mask_untextured_direct(_block, bits)           \
 
-#define setup_blocks_uv_adj_hack_untextured(_block, edge_data, uvrg_offset)    \
-
-#define setup_blocks_uv_adj_hack_textured(_block, edge_data, uvrg_offset)      \
-{                                                                              \
-  u32 m_ = AHACK_TEXTURE_ADJ_U | AHACK_TEXTURE_ADJ_V;                          \
-  if (unlikely(psx_gpu->hacks_active & m_))                                    \
-    setup_blocks_uv_adj_hack(psx_gpu, _block, edge_data, uvrg_offset);         \
-}                                                                              \
-
 #define setup_blocks_add_blocks_indirect()                                     \
   num_blocks += span_num_blocks;                                               \
                                                                                \
@@ -2000,8 +1947,6 @@ void setup_blocks_##shading##_##texturing##_##dithering##_##sw##_##target(     \
       setup_blocks_store_##shading##_##texturing(sw, dithering, target, edge); \
       setup_blocks_store_draw_mask_##texturing##_##target(block,               \
        span_edge_data->right_mask);                                            \
-      setup_blocks_uv_adj_hack_##texturing(block, span_edge_data,              \
-          span_uvrg_offset);                                                   \
                                                                                \
       block++;                                                                 \
     }                                                                          \
@@ -3029,6 +2974,118 @@ static int prepare_triangle(psx_gpu_struct *psx_gpu, vertex_struct *vertexes,
   return 1;
 }
 
+/*
+ * Enhanced resolution: native pixel k covers [k, k+1) with the sampling point
+ * at its top-left, so high-res pixels 2k and 2k+1 correspond to [k, k+0.5)
+ * and [k+0.5, k+1) (vertices are already scaled, so the rasterizer samples
+ * each at its top-left too). Interpolation setup differs from native:
+ * - gradients are computed with 16 bit fractional precision and rounded
+ *   (native uses 12 bits and truncates, the error of which would accumulate
+ *   over twice as many pixels here)
+ * - interpolants are evaluated at the pixel centres (k+0.25 and k+0.75)
+ *   instead of the corners (k and k+0.5) plus the native half texel rounding
+ *   phase, which makes 1:1 textured polygons fetch texels outside of the
+ *   polygon the native render never would (seams with transparent texture
+ *   edges). The adjustment is limited to stay within the rounding phase.
+ * The asm versions must produce exactly the same results.
+ */
+#if !defined(NEON_BUILD) || defined(SIMD_BUILD)
+
+// same as the asm/simd compute_all_gradients() does (not quite the same
+// as fixed_reciprocal())
+static u32 enhancement_reciprocal(u32 denominator, u32 *shift_out)
+{
+  union { double d; u64 u; } numerator, divider, quotient;
+  u32 shift = __builtin_clz(denominator);
+  u32 denominator_normalized = denominator << shift;
+
+  numerator.u = (u64)(denominator_normalized >> 10) |
+    ((u64)(62 + 1023) << 52);
+  divider.u = (u32)(denominator_normalized << 20) |
+    ((u64)(((1022 + 31) << 20) + (denominator_normalized >> 11)) << 32);
+  quotient.d = numerator.d / divider.d;
+
+  *shift_out = 62 - shift;
+  return (u32)(quotient.u >> 22);
+}
+
+void compute_all_gradients_enhanced(psx_gpu_struct * __restrict__ psx_gpu,
+ const vertex_struct * __restrict__ a, const vertex_struct * __restrict__ b,
+ const vertex_struct * __restrict__ c)
+{
+  u32 shift;
+  u32 reciprocal = enhancement_reciprocal(psx_gpu->triangle_area, &shift);
+  // 16-bit deltas like in compute_all_gradients()
+  s32 x10 = (s16)(b->x - a->x), x21 = (s16)(c->x - b->x);
+  s32 y10 = (s16)(b->y - a->y), y21 = (s16)(c->y - b->y);
+  const u8 *f0 = &a->u, *f1 = &b->u, *f2 = &c->u;
+  s32 mask_x = -(s32)psx_gpu->enhancement_shift_x;
+  s32 mask_y = -(s32)psx_gpu->enhancement_shift_y;
+  u32 winding = psx_gpu->triangle_winding;
+  s32 g_dx[5], g_dy[5];
+  u32 base[5];
+  u64 round;
+  u32 i;
+
+  shift -= 16;
+  round = 1ull << (shift - 1);
+
+  // u, v, r, g, b are consecutive in vertex_struct
+  for (i = 0; i < 5; i++)
+  {
+    s32 f10 = f1[i] - f0[i], f21 = f2[i] - f1[i];
+    s32 ga_x = f10 * y21 - f21 * y10;
+    s32 ga_y = x10 * f21 - x21 * f10;
+    u64 mag_x = ((u64)abs(ga_x) * reciprocal + round) >> shift;
+    u64 mag_y = ((u64)abs(ga_y) * reciprocal + round) >> shift;
+    s32 adj;
+
+    // keep 3x the value within s32 for the block span setup
+    if (mag_x > (1 << 28))
+      mag_x = 1 << 28;
+    if (mag_y > (1 << 28))
+      mag_y = 1 << 28;
+    g_dx[i] = ((ga_x < 0) ^ winding) ? -(s32)mag_x : (s32)mag_x;
+    g_dy[i] = ((ga_y < 0) ^ winding) ? -(s32)mag_y : (s32)mag_y;
+
+    // move from the corner to the centre of the pixel, but limit to less
+    // than the half texel rounding phase (with some margin for rounding
+    // errors), so that the sample at a vertex never moves to another texel
+    // (matters for minified textures)
+    adj = ((g_dx[i] >> 1) & mask_x) + ((g_dy[i] >> 1) & mask_y);
+    if (adj > 0x7c00)
+      adj = 0x7c00;
+    if (adj < -0x7c00)
+      adj = -0x7c00;
+    base[i] = ((u32)f0[i] << 16) + psx_gpu->uvrgb_phase - adj -
+      (u32)a->x * (u32)g_dx[i];
+  }
+
+  for (i = 0; i < 4; i++)
+  {
+    psx_gpu->uvrg.e[i] = base[i];
+    psx_gpu->uvrg_dx.e[i] = g_dx[i];
+    psx_gpu->uvrg_dy.e[i] = g_dy[i];
+  }
+  psx_gpu->b = base[4];
+  psx_gpu->b_dy = g_dy[4];
+
+#define enhancement_set_block_span(span, g) \
+  psx_gpu->span.e[0] = 0; \
+  psx_gpu->span.e[1] = g; \
+  psx_gpu->span.e[2] = (g) * 2; \
+  psx_gpu->span.e[3] = (g) * 3
+
+  enhancement_set_block_span(u_block_span, g_dx[0]);
+  enhancement_set_block_span(v_block_span, g_dx[1]);
+  enhancement_set_block_span(r_block_span, g_dx[2]);
+  enhancement_set_block_span(g_block_span, g_dx[3]);
+  enhancement_set_block_span(b_block_span, g_dx[4]);
+#undef enhancement_set_block_span
+}
+
+#endif
+
 static void render_triangle_p(psx_gpu_struct *psx_gpu,
  vertex_struct *vertex_ptrs[3], u32 flags)
 {
@@ -3051,7 +3108,10 @@ static void render_triangle_p(psx_gpu_struct *psx_gpu,
   __asm__ __volatile__("vstmia %0, {q4-q7}" :: "r"(psx_gpu->saved_q4_q7) : "memory");
 #endif
 
-  compute_all_gradients(psx_gpu, a, b, c);
+  if (psx_gpu->vram_out_ptr != psx_gpu->vram_ptr)
+    compute_all_gradients_enhanced(psx_gpu, a, b, c);
+  else
+    compute_all_gradients(psx_gpu, a, b, c);
 
   switch(y_direction_a | (y_direction_b << 2) | (y_direction_c << 4) |
    (psx_gpu->triangle_winding << 6))
@@ -5129,7 +5189,6 @@ void initialize_psx_gpu(psx_gpu_struct *psx_gpu, u16 *vram)
   psx_gpu->primitive_type = PRIMITIVE_TYPE_UNKNOWN;
 
   psx_gpu->saved_hres = 256;
-  psx_gpu->hacks_active = 0;
 
   // check some offsets, asm relies on these
   psx_gpu->reserved_a[(offsetof(psx_gpu_struct, test_mask) == 0) - 1] = 0;

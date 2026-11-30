@@ -223,7 +223,6 @@
 #ifdef __MACH__
 #define flush_render_block_buffer _flush_render_block_buffer
 #define update_texture_8bpp_cache _update_texture_8bpp_cache
-#define setup_blocks_uv_adj_hack _setup_blocks_uv_adj_hack
 #endif
 
 @ r0: psx_gpu
@@ -456,6 +455,214 @@ function(compute_all_gradients)
   restore_abi_regs()
   ldmia sp!, { r4 - r11, pc }
 
+@ Enhanced resolution version, see the comment in psx_gpu.c, must match the
+@ C version exactly. Same as above up to the gradient numerators, after that
+@ the gradients are computed with 16 fraction bits (rounded, saturated at
+@ 1 << 28)
+@ and the starting values are adjusted to sample at the pixel centres.
+
+function(compute_all_gradients_enhanced)
+  ldr r12, [psx_gpu, #psx_gpu_triangle_area_offset]
+  stmdb sp!, { r4 - r11, lr }
+
+  movw r4, #0
+  clz r14, r12                       @ r14 = shift
+
+  movt r4, #((62 + 1023) << 4)
+  mov r12, r12, lsl r14              @ r12 = triangle_area_normalized
+
+  mov r5, r12, lsr #10
+  vmov.f64 d30, r5, r4               @ d30 = (1 << 62) + ta_n
+
+  movt r4, #((1022 + 31) << 4)
+  mov r5, r12, lsl #20
+
+  add r4, r4, r12, lsr #11
+  vmov.f64 d31, r5, r4
+
+  vdiv.f64 d30, d30, d31             @ d30 = ((1 << 62) + ta_n) / ta_n
+
+  vld1.u32 { v0 }, [v_a, :128]       @ v0 = { uvrg0, b0, x0, y0 }
+  ldrsh x0, [v_a, #8]                @ load x0
+
+  vld1.u32 { v1 }, [v_b, :128]       @ v1 = { uvrg1, b1, x1, y1}
+  ldrh x1, [v_b, #8]                 @ load x1
+
+  vld1.u32 { v2 }, [v_c, :128]       @ v2 = { uvrg2, b2, x2, y2 }
+  ldrh x2, [v_c, #8]                 @ load x2
+
+  vmovl.u8 uvrg_xxxx0, uvrgb0        @ uvrg_xxxx0 = { uv0, rg0, b0-, -- }
+  ldrh y0, [v_a, #10]                @ load y0
+
+  vmovl.u8 uvrg_xxxx1, uvrgb1        @ uvrg_xxxx1 = { uv1, rg1, b1-, -- }
+  ldrh y1, [v_b, #10]                @ load y1
+
+  vmovl.u8 uvrg_xxxx2, uvrgb2        @ uvrg_xxxx2 = { uv2, rg2, b2-, -- }
+  ldrh y2, [v_c, #10]                @ load y2
+
+  vmov.u8 uvrg0b, uvrg0              @ uvrg0b = { uv0, rg0 }
+  vdup.u16 xxxx0, x0_y0[0]           @ xxxx0 = { xx0, xx0 }
+
+  orr x1_x2, x1, x2, lsl #16         @ x1_x2 = { x1, x2 }
+  pkhbt x0_x1, x0, x1, lsl #16       @ x0_x1 = { x0, x1 }
+
+  vmov.u8 uvrg1b, uvrg1              @ uvrg1b = { uv1, rg1 }
+  vdup.u16 xxxx1, x1_y1[0]           @ xxxx1 = { xx1, xx1 }
+
+  vmov.u8 uvrg2b, uvrg2              @ uvrg2b = { uv2, rg2 }
+  vdup.u16 xxxx2, x2_y2[0]           @ xxxx2 = { xx2, xx2 }
+
+  ldrb b2, [v_c, #4]                 @ load b2
+  orr y0_y1, y0, y1, lsl #16         @ y0_y1 = { y0, y1 }
+
+  ldrb b1, [v_b, #4]                 @ load b1
+  orr y1_y2, y1, y2, lsl #16         @ y1_y2 = { y1, y2 }
+
+  vdup.u16 yyyy0, x0_y0[1]           @ yyyy0 = { yy0, yy0 }
+  vsub.s16 d0_ab, x1_ab, x0_ab
+
+  ldrb b0, [v_a, #4]                 @ load b0
+  orr b1_b2, b1, b2, lsl #16         @ b1_b2 = { b1, b2 }
+
+  vdup.u16 yyyy1, x1_y1[1]           @ yyyy1 = { yy1, yy1 }
+  vsub.s16 d2_ab, x2_ab, x1_ab
+
+  vdup.u16 yyyy2, x2_y2[1]           @ yyyy2 = { yy2, yy2 }
+  vsub.s16 d1_ab, y2_ab, y1_ab
+
+  orr b0_b1, b0, b1, lsl #16         @ b0_b1 = { b0, b1 }
+  ssub16 dx, x1_x2, x0_x1            @ dx = { x1 - x0, x2 - x1 }
+
+  ssub16 dy, y1_y2, y0_y1            @ dy = { y1 - y0, y2 - y1 }
+  ssub16 db, b1_b2, b0_b1            @ db = { b1 - b0, b2 - b1 }
+
+  vsub.s16 d3_ab, y1_ab, y0_ab
+  smusdx ga_by, dx, db               @ ga_by = ((x1 - x0) * (b2 - b1)) -
+                                     @         ((x2 - X1) * (b1 - b0))
+  vmull.s16 ga_uvrg_x, d0_a, d1_a
+  smusdx ga_bx, db, dy               @ ga_bx = ((b1 - b0) * (y2 - y1)) -
+                                     @         ((b2 - b1) * (y1 - y0))
+  vmlsl.s16 ga_uvrg_x, d2_a, d3_a
+  ldr r12, [psx_gpu, #psx_gpu_uvrgb_phase_offset]
+
+  vmull.s16 ga_uvrg_y, d0_b, d1_b
+  ldrb r11, [psx_gpu, #psx_gpu_triangle_winding_offset]
+
+  vmlsl.s16 ga_uvrg_y, d2_b, d3_b
+  ldrb r5, [psx_gpu, #psx_gpu_enhancement_shift_x_offset]
+
+  @ from here: q1 = ga_uvrg_x, q4 = ga_uvrg_y, d6 = uvrg0, r4 = x0, r9 = b0
+  vmov d24, ga_bx, ga_by             @ d24 = ga_b = { ga_bx, ga_by }
+  ldrb r6, [psx_gpu, #psx_gpu_enhancement_shift_y_offset]
+
+  vclt.s32 q6, q1, #0                @ q6 = gs_uvrg_x = ga_uvrg_x < 0
+  rsb r11, r11, #0                   @ r11 = -(triangle->winding)
+
+  vclt.s32 q7, q4, #0                @ q7 = gs_uvrg_y = ga_uvrg_y < 0
+  sub r14, r14, #(62 - 16)           @ r14 = shift - (62 - 16)
+
+  vclt.s32 d25, d24, #0              @ d25 = gs_b
+  rsb r5, r5, #0                     @ r5 = mask_x = -enhancement_shift_x
+
+  vdup.u32 q9, r11                   @ q9 = w_mask
+  rsb r6, r6, #0                     @ r6 = mask_y = -enhancement_shift_y
+
+  vdup.u32 q10, r14                  @ q10 = r_shift
+  add r10, r12, b0, lsl #16          @ r10 = b_base = phase + (b0 << 16)
+
+  vabs.s32 q1, q1                    @ ga_uvrg_x = abs(ga_uvrg_x)
+  vabs.s32 q4, q4                    @ ga_uvrg_y = abs(ga_uvrg_y)
+  vabs.s32 d24, d24                  @ ga_b = abs(ga_b)
+  veor.u32 q6, q6, q9
+  veor.u32 q7, q7, q9
+  veor.u32 d25, d25, d18
+
+  vshll.u16 q11, d6, #16             @ q11 = uvrg_base = uvrg0 << 16
+  vdup.u32 q13, r12                  @ q13 = uvrgb_phase
+  vadd.u32 q11, q11, q13
+  vmov.i32 q8, #0x10000000           @ q8 = gradient limit
+
+  vshr.u64 d0, d30, #22              @ d0[0] = triangle_reciprocal
+
+  vmull.u32 q2, d2, d0[0]
+  vmull.u32 q3, d3, d0[0]
+  vmull.u32 q5, d8, d0[0]
+  vmull.u32 q9, d9, d0[0]
+  vmull.u32 q13, d24, d0[0]
+  vdup.u32 q14, r5                   @ q14 = mask_x
+  vdup.u32 q15, r6                   @ q15 = mask_y
+
+  vrshl.u64 q2, q2, q10
+  vrshl.u64 q3, q3, q10
+  vrshl.u64 q5, q5, q10
+  vrshl.u64 q9, q9, q10
+  vrshl.u64 q13, q13, q10
+
+  vqmovn.u64 d2, q2
+  vqmovn.u64 d3, q3
+  vqmovn.u64 d8, q5
+  vqmovn.u64 d9, q9
+  vqmovn.u64 d24, q13
+
+  vmin.u32 q1, q1, q8
+  vmin.u32 q4, q4, q8
+  vmin.u32 d24, d24, d16
+
+  veor.u32 q1, q1, q6
+  veor.u32 q4, q4, q7
+  veor.u32 d24, d24, d25
+  vsub.u32 q1, q1, q6                @ q1 = g_uvrg_x
+  vsub.u32 q4, q4, q7                @ q4 = g_uvrg_y
+  vsub.u32 d24, d24, d25             @ d24 = g_b = { g_bx, g_by }
+
+  @ adj = clamp((g_x >> 1) & mask_x + (g_y >> 1) & mask_y, -0x7c00, 0x7c00)
+  vshr.s32 q2, q1, #1
+  vshr.s32 q3, q4, #1
+  vmov r3, r7, d24                   @ r3 = g_bx, r7 = g_by
+  vand.u32 q2, q2, q14
+  vand.u32 q3, q3, q15
+  vmov.i32 q8, #0x7c00
+  vadd.u32 q2, q2, q3
+  vneg.s32 q9, q8
+  vmin.s32 q2, q2, q8
+  vmax.s32 q2, q2, q9
+  vdup.u32 d1, x0
+  vsub.u32 q11, q11, q2
+  vmls.s32 q11, q1, d1[0]            @ uvrg_base -= g_uvrg_x * x0
+
+  veor.u32 q0, q0, q0                @ uvrg_dx0
+  vadd.u32 q2, q1, q1                @ uvrg_dx2
+  vadd.u32 q3, q2, q1                @ uvrg_dx3
+
+  add store_a, psx_gpu, #psx_gpu_uvrg_offset
+  add store_b, store_a, #16
+  mov r11, #32
+
+  vst1.u32 { q11 }, [store_a, :128], r11
+  and r12, r5, r3, asr #1            @ (g_bx >> 1) & mask_x
+  vst1.u32 { q1 }, [store_b, :128], r11
+  and r14, r6, r7, asr #1            @ (g_by >> 1) & mask_y
+  vst1.u32 { q4 }, [store_a, :128], r11
+  add r12, r12, r14
+  vst4.u32 { d0, d2, d4, d6 }, [store_b, :128], r11
+  mov r14, #0x7c00
+  vst4.u32 { d1, d3, d5, d7 }, [store_b, :128], r11
+
+  cmp r12, r14
+  movgt r12, r14
+  cmn r12, r14
+  rsblt r12, r14, #0
+  sub r6, r10, r12                   @ b_base -= adj
+  mls r6, r3, x0, r6                 @ b_base -= g_bx * x0
+  mov r2, #0
+  add r4, r3, r3
+  add r5, r4, r3
+
+  stmia store_b, { r2 - r7 }         @ b_block_span, b, b_dy
+
+  ldmia sp!, { r4 - r11, pc }
+
+
 
 #define psx_gpu                                  r0
 #define v_a                                      r1
@@ -544,7 +751,6 @@ function(compute_all_gradients)
 
 #define uvrg                                     q14
 #define uvrg_dy                                  q15
-#define uv                                       d28
 
 #define alternate_x_16                           d4
 
@@ -927,14 +1133,6 @@ function(compute_all_gradients)
   subs height, height, #4;                                                     \
   bhi 2b;                                                                      \
                                                                                \
-  nop;                                                                         \
-  ldr temp, [psx_gpu, #psx_gpu_hacks_active_offset];                           \
-  tst temp, #(AHACK_TEXTURE_ADJ_U | AHACK_TEXTURE_ADJ_V);                      \
-  beq 1f;                                                                      \
-  add temp, span_uvrg_offset, height, lsl #4;                                  \
-  vldr uv, [temp, #(-16*2)];                                                   \
-  vstr uv, [temp, #(-16)];                                                     \
-                                                                               \
  1:                                                                            \
 
 
@@ -996,14 +1194,6 @@ function(compute_all_gradients)
   setup_spans_set_x4_alternate_##alternate_active(alternate, up);              \
   subs height, height, #4;                                                     \
   bhi 2b;                                                                      \
-                                                                               \
-  nop;                                                                         \
-  ldr temp, [psx_gpu, #psx_gpu_hacks_active_offset];                           \
-  tst temp, #AHACK_TEXTURE_ADJ_V;                                              \
-  beq 1f;                                                                      \
-  add temp, psx_gpu, #psx_gpu_span_uvrg_offset_offset;                         \
-  vldr uv, [temp, #16];                                                        \
-  vstr uv, [temp, #0];                                                         \
                                                                                \
  1:                                                                            \
 
@@ -1240,15 +1430,6 @@ function(setup_spans_up_down)
   subs height_minor_b, height_minor_b, #4
   bhi 2b
 
- 6:
-  nop
-  ldr temp, [psx_gpu, #psx_gpu_hacks_active_offset]
-  tst temp, #(AHACK_TEXTURE_ADJ_U | AHACK_TEXTURE_ADJ_V)
-  beq 1f
-  add temp, span_uvrg_offset, height_minor_b, lsl #4
-  vldr uv, [temp, #(-16*2)]
-  vstr uv, [temp, #(-16)]
-
  1:
   setup_spans_epilogue()
 
@@ -1264,7 +1445,7 @@ function(setup_spans_up_down)
   add temp, temp, height_minor_b
   strh temp, [psx_gpu, #psx_gpu_num_spans_offset]
   bne 2b
-  bal 6b
+  bal 1b
 
 #undef span_uvrg_offset
 #undef span_edge_data
@@ -1289,7 +1470,6 @@ function(setup_spans_up_down)
 
 #define uvrg_dx_ptr                              r2
 #define texture_mask_ptr                         r3
-#define hacks_active                             r6
 #define dither_shift                             r8
 #define dither_row                               r10
 
@@ -1307,7 +1487,6 @@ function(setup_spans_up_down)
 #define color_b                                  r5
 
 #undef uvrg
-#undef uv
 
 #define u_block                                  q0
 #define v_block                                  q1
@@ -1384,26 +1563,6 @@ function(setup_spans_up_down)
   vsri.u8 v_whole_8, u_whole_8b, #4                                            \
 
 #define setup_blocks_texture_unswizzled()                                      \
-
-#define setup_blocks_uv_adj_hack_textured(hacks_active)                        \
-  tst hacks_active, #(AHACK_TEXTURE_ADJ_U | AHACK_TEXTURE_ADJ_V);              \
-  beq 91f;                                                                     \
-                                                                               \
-  /* pushing odd num of regs here realigns our unaligned stack */              \
-  vstr texture_mask_u, [r0, #psx_gpu_saved_tmp_offset];                        \
-  vstr texture_mask_v, [r0, #psx_gpu_saved_tmp_offset + 8];                    \
-  push { r0 - r4, EXTRA_UNSAVED_REGS r12, r14 };                               \
-  mov r12, span_uvrg_offset;                                                   \
-  sub r1, block_ptr_a, #64;                                                    \
-  mov r2, span_edge_data;                                                      \
-  mov r3, r12;                                                                 \
-  bl setup_blocks_uv_adj_hack; /* psx_gpu=r0 */                                \
-  pop  { r0 - r4, EXTRA_UNSAVED_REGS r12, r14 };                               \
-  vldr texture_mask_u, [r0, #psx_gpu_saved_tmp_offset];                        \
-  vldr texture_mask_v, [r0, #psx_gpu_saved_tmp_offset + 8];                    \
-                                                                               \
-  vadd.u32 uvrg_dx8, uvrg_dx4, uvrg_dx4;                                       \
-91:                                                                            \
 
 
 #define setup_blocks_shaded_textured_builder(swizzling)                        \
@@ -1630,7 +1789,6 @@ function(setup_blocks_shaded_textured_dithered_##swizzling##_indirect)         \
   vld1.u32 { test_mask }, [psx_gpu, :128];                                     \
   vdup.u8 draw_mask, right_mask;                                               \
                                                                                \
-  ldr hacks_active, [psx_gpu, #psx_gpu_hacks_active_offset];                   \
   vmov.u32 fb_mask_ptrs[0], right_mask;                                        \
   vtst.u16 draw_mask, draw_mask, test_mask;                                    \
   vzip.u8 u_whole_8, v_whole_8;                                                \
@@ -1640,8 +1798,6 @@ function(setup_blocks_shaded_textured_dithered_##swizzling##_indirect)         \
   vst1.u32 { uv_whole_8 }, [block_ptr_a, :128], c_32;                          \
   vst1.u32 { dither_offsets }, [block_ptr_b, :128], c_32;                      \
   vst1.u32 { b_whole_8, fb_mask_ptrs }, [block_ptr_a, :128], c_32;             \
-                                                                               \
-  setup_blocks_uv_adj_hack_textured(hacks_active);                             \
                                                                                \
  1:                                                                            \
   add span_uvrg_offset, span_uvrg_offset, #16;                                 \
@@ -1832,7 +1988,6 @@ function(setup_blocks_unshaded_textured_dithered_##swizzling##_indirect)       \
   vld1.u32 { test_mask }, [psx_gpu, :128];                                     \
   vdup.u8 draw_mask, right_mask;                                               \
                                                                                \
-  ldr hacks_active, [psx_gpu, #psx_gpu_hacks_active_offset];                   \
   vmov.u32 fb_mask_ptrs[0], right_mask;                                        \
   vtst.u16 draw_mask, draw_mask, test_mask;                                    \
   vzip.u8 u_whole_8, v_whole_8;                                                \
@@ -1842,8 +1997,6 @@ function(setup_blocks_unshaded_textured_dithered_##swizzling##_indirect)       \
   vst1.u32 { uv_whole_8 }, [block_ptr_a, :128], c_32;                          \
   vst1.u32 { dither_offsets }, [block_ptr_b, :128], c_32;                      \
   vst1.u32 { b_whole_8, fb_mask_ptrs }, [block_ptr_a, :128], c_32;             \
-                                                                               \
-  setup_blocks_uv_adj_hack_textured(hacks_active);                             \
                                                                                \
  1:                                                                            \
   add span_uvrg_offset, span_uvrg_offset, #16;                                 \

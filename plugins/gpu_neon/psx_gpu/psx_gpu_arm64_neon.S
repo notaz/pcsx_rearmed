@@ -44,7 +44,6 @@
 #ifdef __MACH__
 #define flush_render_block_buffer ESYM(flush_render_block_buffer)
 #define update_texture_8bpp_cache ESYM(update_texture_8bpp_cache)
-#define setup_blocks_uv_adj_hack  ESYM(setup_blocks_uv_adj_hack)
 #endif
 
 .text
@@ -191,6 +190,180 @@ function(compute_all_gradients)
   sub w2, w2, w8
   lsl w3, w3, #4                            // w3 = g_bx
   lsl w2, w2, #4                            // w2 = g_by
+
+  add x1, x0, #psx_gpu_u_block_span_offset
+  str q28, [x0, #psx_gpu_uvrg_offset]
+  str q17, [x0, #psx_gpu_uvrg_dx_offset]
+  str q20, [x0, #psx_gpu_uvrg_dy_offset]
+  // { u,v,r,g }_block_span = { 0, g, g * 2, g * 3 }
+  st4 { v16.4s, v17.4s, v18.4s, v19.4s }, [x1]
+
+  msub w6, w3, w4, w6                       // b_base -= g_bx * x0
+  add w4, w3, w3
+  add w5, w4, w3
+  stp wzr, w3, [x0, #psx_gpu_b_block_span_offset]
+  stp w4, w5, [x0, #(psx_gpu_b_block_span_offset + 8)]
+  stp w6, w2, [x0, #psx_gpu_b_offset]       // b, b_dy
+  ret
+
+
+// Enhanced resolution version, see the comment in psx_gpu.c, must match the
+// C version exactly. Same as above up to the gradient numerators, after that
+// the gradients are computed with 16 fraction bits (rounded, saturated at
+// 1 << 28)
+// and the starting values are adjusted to sample at the pixel centres.
+function(compute_all_gradients_enhanced)
+  // First compute the triangle area reciprocal and shift. The division will
+  // happen concurrently with much of the work which follows.
+  ldr w12, [x0, #psx_gpu_triangle_area_offset]
+  movz x4, #((62 + 1023) << 4), lsl #48     // exponent of 62 in upper half
+  clz w14, w12                              // w14 = shift
+  lsl w12, w12, w14                         // w12 = triangle_area_normalized
+  movz w6, #((1022 + 31) << 4), lsl #16
+  lsr w5, w12, #10
+  add w6, w6, w12, lsr #11
+  orr x5, x5, x4
+  lsl w7, w12, #20
+  fmov d30, x5                              // d30 = (1 << 62) + ta_n
+  orr x7, x7, x6, lsl #32
+  fmov d31, x7
+  fdiv d30, d30, d31                        // d30 = ((1 << 62) + ta_n) / ta_n
+
+  // ((x1 - x0) * (y2 - y1)) - ((x2 - x1) * (y1 - y0)) =
+  // ( d0       *  d1      ) - ( d2       *  d3      ) =
+  // ( m0                  ) - ( m1                  ) = gradient
+  // Inputs are all 16-bit signed (deltas wrap at 16 bits like the arm32
+  // ssub16/vsub.s16 version). The m0/m1 results are 32-bit signed, as is g.
+
+  ldr s0, [x1]                              // uvrg0
+  ldrsh w4, [x1, #8]                        // x0
+  ldr s1, [x2]                              // uvrg1
+  ldrsh w5, [x2, #8]                        // x1
+  ldr s2, [x3]                              // uvrg2
+  ldrsh w6, [x3, #8]                        // x2
+  ldrsh w7, [x1, #10]                       // y0
+  ldrsh w8, [x2, #10]                       // y1
+  ldrsh w9, [x3, #10]                       // y2
+  ldrb w10, [x1, #4]                        // b0
+  ldrb w11, [x2, #4]                        // b1
+  ldrb w13, [x3, #4]                        // b2
+
+  uxtl v0.8h, v0.8b                         // v0 = { u0, v0, r0, g0 }
+  uxtl v1.8h, v1.8b
+  uxtl v2.8h, v2.8b
+  sub w6, w6, w5                            // w6 = x2 - x1
+  sub w5, w5, w4                            // w5 = x1 - x0
+  sub w9, w9, w8                            // w9 = y2 - y1
+  sub w8, w8, w7                            // w8 = y1 - y0
+  sub w13, w13, w11                         // w13 = b2 - b1
+  sub w11, w11, w10                         // w11 = b1 - b0
+  sxth w6, w6
+  sxth w5, w5
+  sxth w9, w9
+  sxth w8, w8
+  and w15, w9, #0xffff
+  and w16, w5, #0xffff
+  orr w15, w15, w8, lsl #16
+  orr w16, w16, w6, lsl #16
+  sub v4.4h, v1.4h, v0.4h                   // v4 = uvrg1 - uvrg0
+  orr x15, x15, x16, lsl #32
+  sub v5.4h, v2.4h, v1.4h                   // v5 = uvrg2 - uvrg1
+  fmov d3, x15                              // v3 = { y2-y1, y1-y0, x1-x0, x2-x1 }
+
+  mul w16, w5, w13
+  mul w17, w11, w9
+  msub w2, w6, w11, w16                     // w2 = ga_by = ((x1 - x0) * (b2 - b1)) -
+                                            //              ((x2 - x1) * (b1 - b0))
+  msub w3, w13, w8, w17                     // w3 = ga_bx = ((b1 - b0) * (y2 - y1)) -
+                                            //              ((b2 - b1) * (y1 - y0))
+  smull v17.4s, v4.4h, v3.h[0]
+  smlsl v17.4s, v5.4h, v3.h[1]              // v17 = ga_uvrg_x
+  smull v20.4s, v5.4h, v3.h[2]
+  smlsl v20.4s, v4.4h, v3.h[3]              // v20 = ga_uvrg_y
+
+  ldr w1, [x0, #psx_gpu_uvrgb_phase_offset]
+  ldrb w12, [x0, #psx_gpu_triangle_winding_offset]
+  ldrb w15, [x0, #psx_gpu_enhancement_shift_x_offset]
+  ldrb w16, [x0, #psx_gpu_enhancement_shift_y_offset]
+  fmov s24, w3
+  mov v24.s[1], w2                          // v24 = ga_b = { ga_bx, ga_by }
+  cmlt v21.4s, v17.4s, #0                   // gs_uvrg_x = ga_uvrg_x < 0
+  cmlt v22.4s, v20.4s, #0                   // gs_uvrg_y = ga_uvrg_y < 0
+  cmlt v25.2s, v24.2s, #0                   // gs_b = ga_b < 0
+  neg w12, w12                              // w12 = -(triangle->winding)
+  dup v23.4s, w12                           // w_mask = { -w, -w, -w, -w }
+  sub w14, w14, #(62 - 16)                  // w14 = shift - (62 - 16)
+  dup v6.4s, w14                            // r_shift (low byte used by urshl)
+  abs v17.4s, v17.4s
+  abs v20.4s, v20.4s
+  abs v24.2s, v24.2s
+  eor v21.16b, v21.16b, v23.16b
+  eor v22.16b, v22.16b, v23.16b
+  eor v25.8b, v25.8b, v23.8b
+  shll v28.4s, v0.4h, #16                   // uvrg_base = uvrg0 << 16
+  dup v29.4s, w1                            // v29 = uvrgb_phase
+  add w6, w1, w10, lsl #16                  // w6 = b_base
+  neg w15, w15                              // w15 = mask_x
+  neg w16, w16                              // w16 = mask_y
+  add v28.4s, v28.4s, v29.4s
+  movi v16.4s, #0x10, lsl #24               // v16 = gradient limit
+
+  ushr d7, d30, #22                         // v7.s[0] = triangle_reciprocal
+  umull v1.2d, v17.2s, v7.s[0]
+  umull2 v2.2d, v17.4s, v7.s[0]
+  umull v3.2d, v20.2s, v7.s[0]
+  umull2 v4.2d, v20.4s, v7.s[0]
+  umull v5.2d, v24.2s, v7.s[0]
+  urshl v1.2d, v1.2d, v6.2d
+  urshl v2.2d, v2.2d, v6.2d
+  urshl v3.2d, v3.2d, v6.2d
+  urshl v4.2d, v4.2d, v6.2d
+  urshl v5.2d, v5.2d, v6.2d
+  uqxtn v17.2s, v1.2d
+  uqxtn v20.2s, v3.2d
+  uqxtn v24.2s, v5.2d
+  uqxtn2 v17.4s, v2.2d
+  uqxtn2 v20.4s, v4.2d
+  umin v17.4s, v17.4s, v16.4s
+  umin v20.4s, v20.4s, v16.4s
+  umin v24.2s, v24.2s, v16.2s
+  eor v17.16b, v17.16b, v21.16b
+  eor v20.16b, v20.16b, v22.16b
+  eor v24.8b, v24.8b, v25.8b
+  sub v17.4s, v17.4s, v21.4s                // v17 = g_uvrg_x
+  sub v20.4s, v20.4s, v22.4s                // v20 = g_uvrg_y
+  sub v24.2s, v24.2s, v25.2s                // v24 = g_b = { g_bx, g_by }
+
+  // adj = clamp((g_x >> 1) & mask_x + (g_y >> 1) & mask_y, -0x7c00, 0x7c00)
+  dup v26.4s, w15
+  dup v27.4s, w16
+  sshr v1.4s, v17.4s, #1
+  sshr v2.4s, v20.4s, #1
+  and v1.16b, v1.16b, v26.16b
+  and v2.16b, v2.16b, v27.16b
+  add v1.4s, v1.4s, v2.4s
+  movi v2.4s, #0x7c, lsl #8
+  neg v3.4s, v2.4s
+  smin v1.4s, v1.4s, v2.4s
+  smax v1.4s, v1.4s, v3.4s
+  fmov s2, w4                               // v2.s[0] = x0
+  sub v28.4s, v28.4s, v1.4s
+  mls v28.4s, v17.4s, v2.s[0]               // uvrg_base -= g_uvrg_x * x0
+  movi v16.16b, #0                          // uvrg_dx0
+  add v18.4s, v17.4s, v17.4s                // uvrg_dx2
+  add v19.4s, v18.4s, v17.4s                // uvrg_dx3
+
+  mov w3, v24.s[0]                          // w3 = g_bx
+  mov w2, v24.s[1]                          // w2 = g_by
+  and w9, w15, w3, asr #1
+  and w10, w16, w2, asr #1
+  add w9, w9, w10
+  mov w10, #0x7c00
+  cmp w9, w10
+  csel w9, w10, w9, gt
+  cmn w9, w10
+  csneg w9, w9, w10, ge                     // w9 = adj_b
+  sub w6, w6, w9                            // b_base -= adj_b
 
   add x1, x0, #psx_gpu_u_block_span_offset
   str q28, [x0, #psx_gpu_uvrg_offset]
@@ -496,13 +669,6 @@ function(compute_all_gradients)
   spans_set_x4 \alternate, down
   subs w9, w9, #4
   b.gt 2b
-
-  ldr w17, [x0, #psx_gpu_hacks_active_offset]
-  tst w17, #(AHACK_TEXTURE_ADJ_U | AHACK_TEXTURE_ADJ_V)
-  b.eq 1f
-  add x17, x5, w9, sxtw #4
-  ldr d2, [x17, #(-16*2)]
-  str d2, [x17, #(-16)]
 1:
   ret
 .endm
@@ -546,13 +712,6 @@ function(compute_all_gradients)
   spans_set_x4 \alternate, up
   subs w9, w9, #4
   b.gt 2b
-
-  ldr w17, [x0, #psx_gpu_hacks_active_offset]
-  tst w17, #AHACK_TEXTURE_ADJ_V
-  b.eq 1f
-  spans_add_large x17, x0, psx_gpu_span_uvrg_offset_offset
-  ldr d2, [x17, #16]
-  str d2, [x17]
 1:
   ret
 .endm
@@ -731,13 +890,6 @@ function(setup_spans_up_down)
   spans_set_x4 none, down
   subs w8, w8, #4
   b.gt 2b
-6:
-  ldr w17, [x0, #psx_gpu_hacks_active_offset]
-  tst w17, #(AHACK_TEXTURE_ADJ_U | AHACK_TEXTURE_ADJ_V)
-  b.eq 1f
-  add x17, x5, w8, sxtw #4
-  ldr d2, [x17, #(-16*2)]
-  str d2, [x17, #(-16)]
 1:
   ret
 
@@ -754,7 +906,7 @@ function(setup_spans_up_down)
   strh w17, [x0, #psx_gpu_num_spans_offset]
   cmp w8, #0
   b.gt 2b
-  b 6b
+  b 1b
 
 // ---------------------------------------------------------------------------
 // setup_blocks_*
@@ -771,7 +923,7 @@ function(setup_spans_up_down)
 //  w13: dither shift            x14-x17: temporaries
 //  w15: right_mask (edge block)
 // Everything except x19/x20 is reloaded/recomputed after calling C code
-// (flush_render_block_buffer, setup_blocks_uv_adj_hack).
+// (flush_render_block_buffer).
 //
 // Interpolants are kept as 16.16 fixed point in 32bit lanes, 4 pixels per
 // register: *_block holds pixels 0-3 of the current block, *_hi (= *_block +
@@ -1003,9 +1155,6 @@ function(setup_spans_up_down)
 5:
   ldrh w15, [x20, #edge_data_right_mask_offset]
   sb_tex_block \shaded, \swizzled, 1
-  ldr w14, [x19, #psx_gpu_hacks_active_offset]
-  tst w14, #(AHACK_TEXTURE_ADJ_U | AHACK_TEXTURE_ADJ_V)
-  b.ne 6f
 
 1:
   add x20, x20, #8
@@ -1035,18 +1184,6 @@ function(setup_spans_up_down)
   sb_span_ptrs
   b 3b
 
-6:
-  strh w1, [x19, #psx_gpu_num_blocks_offset]
-  mov x0, x19
-  sub x1, x2, #block_struct_size
-  mov x2, x20
-  // x3 = span_uvrg_offset
-  bl setup_blocks_uv_adj_hack
-  ldrh w1, [x19, #psx_gpu_num_blocks_offset]
-  sb_block_ptr
-  sb_tex_consts \shaded, \swizzled
-  sb_span_ptrs
-  b 1b
 .endm
 
 

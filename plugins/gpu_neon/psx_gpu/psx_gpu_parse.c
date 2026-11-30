@@ -932,7 +932,6 @@ static void select_enhancement_buf(psx_gpu_struct *psx_gpu)
   psx_gpu->viewport_start_y = psx_gpu->saved_viewport_start_y; \
   psx_gpu->viewport_end_x = psx_gpu->saved_viewport_end_x; \
   psx_gpu->viewport_end_y = psx_gpu->saved_viewport_end_y; \
-  psx_gpu->hacks_active = 0; \
   psx_gpu->uvrgb_phase = 0x8000; \
 }
 
@@ -1042,31 +1041,6 @@ static int check_enhanced_range(psx_gpu_struct *psx_gpu, int x, int y)
   return 1;
 }
 
-static u32 uv_hack(psx_gpu_struct *psx_gpu, const vertex_struct *vertex_ptrs)
-{
-  int i, have_right_edge = 0, have_bottom_edge = 0, bad_u = 0, bad_v = 0;
-  u32 hacks = 0;
-
-  for (i = 0; i < 3; i++) {
-    int j = (i + 1) % 3, k = (i + 2) % 3;
-    int du = abs((int)vertex_ptrs[i].u - (int)vertex_ptrs[j].u);
-    int dv = abs((int)vertex_ptrs[i].v - (int)vertex_ptrs[j].v);
-    if (du && (du & 7) != 7)
-      bad_u = 1;
-    if (dv && (dv & 7) != 7)
-      bad_v = 1;
-    if (vertex_ptrs[i].x == vertex_ptrs[j].x && vertex_ptrs[k].x < vertex_ptrs[j].x)
-      have_right_edge = 1;
-    if (vertex_ptrs[i].y == vertex_ptrs[j].y)// && vertex_ptrs[k].y < vertex_ptrs[j].y)
-      have_bottom_edge = 1;
-  }
-  if (have_right_edge && bad_u && psx_gpu->enhancement_shift_x)
-    hacks |= AHACK_TEXTURE_ADJ_U;
-  if (have_bottom_edge && bad_v && psx_gpu->enhancement_shift_y)
-    hacks |= AHACK_TEXTURE_ADJ_V;
-  return hacks;
-}
-
 static void do_triangle_enhanced(psx_gpu_struct *psx_gpu,
  vertex_struct *vertexes, u32 current_command)
 {
@@ -1085,8 +1059,6 @@ static void do_triangle_enhanced(psx_gpu_struct *psx_gpu,
   if (!enhancement_enable(psx_gpu))
     return;
 
-  if ((current_command & RENDER_FLAGS_TEXTURE_MAP) && psx_gpu->hack_texture_adj)
-    psx_gpu->hacks_active |= uv_hack(psx_gpu, vertexes);
   shift_vertices3(triangle.vertexes);
   shift_triangle_area();
   render_triangle_p(psx_gpu, triangle.vertexes, current_command);
