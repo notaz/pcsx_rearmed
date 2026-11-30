@@ -47,6 +47,10 @@ deps/%: CFLAGS += -Wno-unused -Wno-unused-function
 
 all: config.mak target_ plugins_
 
+ifeq ($(platform), libounce)
+all: $(TARGET_NRO)
+endif
+
 ifndef NO_CONFIG_MAK
 ifneq ($(wildcard config.mak),)
 config.mak: ./configure
@@ -537,7 +541,7 @@ else
 endif
 
 clean: $(PLAT_CLEAN) clean_plugins
-	$(RM) $(TARGET) *.o $(OBJS) $(OBJS:.o=.d) $(TARGET).map include/revision.h
+	$(RM) $(TARGET) *.o $(OBJS) $(OBJS:.o=.d) $(TARGET).map include/revision.h $(TARGET_NRO)
 
 ifeq ($(STATIC_LINKING), 1)
 link_test: frontend/libretro-link-test.o $(TARGET)

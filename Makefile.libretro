@@ -289,6 +289,32 @@ else ifeq ($(platform), libnx)
    DYNAREC = ari64
    HAVE_PHYSICAL_CDROM = 0
 
+# Nintendo Switch 2 (libounce)
+else ifeq ($(platform), libounce)
+   include $(DEVKITPRO)/libounce/switch2_rules
+   TARGET := $(TARGET_NAME)_libretro_$(platform).elf
+   TARGET_NRO := $(TARGET:.elf=.nro)
+
+   ARCH := arm64
+
+   # cppflags is set by the toolchain
+   CFLAGS += -O3 -fomit-frame-pointer -ffast-math $(CPPFLAGS)
+   CFLAGS += -DHAVE_LIBNX $(CPPFLAGS)
+   CFLAGS += -DHAVE_INTTYPES -DLSB_FIRST
+   CFLAGS += -ftree-vectorize
+
+   fpic := -fPIC
+   MAIN_LDFLAGS += -shared
+   MAIN_LDFLAGS += -Wl,-soname,$(TARGET_NRO)
+
+   HAVE_VFS_FD = 0
+   NO_POSIX_MEMALIGN := 1
+   NO_MMAP := 1 # for psxmem
+   LIBPTHREAD :=
+   BUILTIN_GPU = neon
+   DYNAREC = ari64
+   HAVE_PHYSICAL_CDROM = 0
+
 # Lakka Switch (arm64)
 else ifeq ($(platform), arm64)
    TARGET := $(TARGET_NAME)_libretro.so
