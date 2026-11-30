@@ -23,7 +23,9 @@
 #include <stdint.h>
 #include <assert.h>
 #include <errno.h>
+#if P_HAVE_MMAP
 #include <sys/mman.h>
+#endif
 #include <unistd.h>
 #ifdef __MACH__
 #include <libkern/OSCacheControl.h>
@@ -6690,7 +6692,7 @@ void new_dynarec_clear_full(void)
 static int pgsize(void)
 {
   long ret = -1;
-#ifdef _SC_PAGESIZE
+#if defined(_SC_PAGESIZE) && !defined(HAVE_LIBNX)
   ret = sysconf(_SC_PAGESIZE);
 #endif
   if (ret < 1)
