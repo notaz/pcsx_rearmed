@@ -1298,13 +1298,125 @@ function(setup_blocks_unshaded_textured_dithered_unswizzled_indirect)
 84:
 .endm
 
+// color conversion part of sb_untex_block split into steps for interleaving
+// e*, o*: even/odd gradient regs, rg, t, b, r5: temps, o: result pixels
+.macro sbu_step n, dithered, direct, er, eg, eb, or, og, ob, rg, t, b, r5, o
+.if \n == 1
+  uzp2 v\rg\().8h, v\er\().8h, v\or\().8h
+.elseif \n == 2
+  uzp2 v\t\().8h, v\eg\().8h, v\og\().8h
+.elseif \n == 3
+  uzp2 v\b\().8h, v\eb\().8h, v\ob\().8h
+.elseif \n == 4
+  uzp1 v\rg\().16b, v\rg\().16b, v\t\().16b // { r, g }
+.elseif \n == 5
+  xtn v\b\().8b, v\b\().8h                  // b
+.elseif \n == 6
+.if \dithered
+  uqadd v\rg\().16b, v\rg\().16b, v4.16b
+.endif
+.elseif \n == 7
+.if \dithered
+  uqadd v\b\().8b, v\b\().8b, v4.8b
+.endif
+.elseif \n == 8
+.if \dithered
+  uqsub v\rg\().16b, v\rg\().16b, v1.16b
+.endif
+.elseif \n == 9
+.if \dithered
+  uqsub v\b\().8b, v\b\().8b, v1.8b
+.endif
+.elseif \n == 10
+  ushr v\r5\().8b, v\rg\().8b, #3           // r >> 3
+.elseif \n == 11
+  and v\rg\().16b, v\rg\().16b, v2.16b
+.elseif \n == 12
+  and v\b\().8b, v\b\().8b, v2.8b
+.elseif \n == 13
+.if \direct
+  uaddw v\o\().8h, v27.8h, v\r5\().8b
+.else
+  uxtl v\o\().8h, v\r5\().8b
+.endif
+.elseif \n == 14
+  umlal2 v\o\().8h, v\rg\().16b, v1.16b     // + (g & 0xf8) * 4
+.elseif \n == 15
+  umlal v\o\().8h, v\b\().8b, v26.8b        // + (b & 0xf8) * 128
+.endif
+.endm
+
+#define SBU_A 20, 22, 24, 21, 23, 25, 7, 0, 3, 5, 6
+#define SBU_B 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 31
+
+.macro sbu_store_block direct, o
+.if \direct
+  str q\o, [x9], #16
+.else
+  stp q27, q\o, [x2]                        // draw_mask, pixels
+  str x9, [x2, #block_fb_ptr_offset]
+  add x9, x9, #16
+  add x2, x2, #block_struct_size
+.endif
+.endm
+
+// two non-edge blocks of a span, interleaved (uses d8-d13)
+.macro sbu_pair dithered, direct
+  add v21.4s, v20.4s, v28.4s                // a odd
+  add v23.4s, v22.4s, v29.4s
+  add v25.4s, v24.4s, v30.4s
+  add v8.4s, v21.4s, v28.4s                 // b even
+  add v9.4s, v23.4s, v29.4s
+  add v10.4s, v25.4s, v30.4s
+  sbu_step 1, \dithered, \direct, SBU_A
+  sbu_step 2, \dithered, \direct, SBU_A
+  sbu_step 3, \dithered, \direct, SBU_A
+  add v11.4s, v8.4s, v28.4s                 // b odd
+  add v12.4s, v9.4s, v29.4s
+  add v13.4s, v10.4s, v30.4s
+  sbu_step 4, \dithered, \direct, SBU_A
+  sbu_step 5, \dithered, \direct, SBU_A
+  sbu_step 1, \dithered, \direct, SBU_B
+  sbu_step 2, \dithered, \direct, SBU_B
+  sbu_step 3, \dithered, \direct, SBU_B
+  add v20.4s, v11.4s, v28.4s                // next even
+  add v22.4s, v12.4s, v29.4s
+  add v24.4s, v13.4s, v30.4s
+  sbu_step 4, \dithered, \direct, SBU_B
+  sbu_step 5, \dithered, \direct, SBU_B
+.irp n, 6,7,8,9,10,11,12,13,14,15
+  sbu_step \n, \dithered, \direct, SBU_A
+  sbu_step \n, \dithered, \direct, SBU_B
+.endr
+  sbu_store_block \direct, 6
+  sbu_store_block \direct, 31
+  prfm pldl1keep, [x9]
+.endm
+
+// loop over w6 (> 0) non-edge blocks of a span, pairs interleaved
+.macro sbu_span_blocks dithered, direct
+  tbz w6, #0, 6f
+  sb_untex_block \dithered, \direct, 0
+  sbu_store_block \direct, 6
+  prfm pldl1keep, [x9]
+  subs w6, w6, #1
+  b.eq 5f
+6:
+  sbu_pair \dithered, \direct
+  subs w6, w6, #2
+  b.ne 6b
+.endm
+
 .macro sb_untex_indirect_func dithered
   ldrh w14, [x0, #psx_gpu_num_spans_offset]
   cbnz w14, 10f
   ret
 10:
-  stp x19, x20, [sp, #-32]!
+  stp x19, x20, [sp, #-80]!
   str x30, [sp, #16]
+  stp d8, d9, [sp, #32]
+  stp d10, d11, [sp, #48]
+  stp d12, d13, [sp, #64]
   mov x19, x0
   sb_addi x20, x0, psx_gpu_span_edge_data_offset
   ldrh w1, [x0, #psx_gpu_num_blocks_offset]
@@ -1325,16 +1437,7 @@ function(setup_blocks_unshaded_textured_dithered_unswizzled_indirect)
   sb_untex_span_start x19, \dithered
   subs w6, w6, #1
   b.eq 5f
-
-4:
-  sb_untex_block \dithered, 0, 0
-  stp q27, q6, [x2]                         // draw_mask, pixels
-  str x9, [x2, #block_fb_ptr_offset]
-  add x9, x9, #16
-  add x2, x2, #block_struct_size
-  prfm pldl1keep, [x9]
-  subs w6, w6, #1
-  b.ne 4b
+  sbu_span_blocks \dithered, 0
 
 5:
   ldrh w15, [x20, #edge_data_right_mask_offset]
@@ -1354,8 +1457,11 @@ function(setup_blocks_unshaded_textured_dithered_unswizzled_indirect)
   b.ne 0b
 
   strh w1, [x19, #psx_gpu_num_blocks_offset]
+  ldp d8, d9, [sp, #32]
+  ldp d10, d11, [sp, #48]
+  ldp d12, d13, [sp, #64]
   ldr x30, [sp, #16]
-  ldp x19, x20, [sp], #32
+  ldp x19, x20, [sp], #80
   ret
 
 2:
@@ -1377,6 +1483,9 @@ function(setup_blocks_unshaded_textured_dithered_unswizzled_indirect)
 .macro sb_untex_direct_func dithered
   ldrh w1, [x0, #psx_gpu_num_spans_offset]
   cbz w1, 9f
+  stp d8, d9, [sp, #-48]!
+  stp d10, d11, [sp, #16]
+  stp d12, d13, [sp, #32]
   sb_untex_consts x0, 1
   sb_addi x5, x0, psx_gpu_span_edge_data_offset
   sb_addi x3, x0, psx_gpu_span_uvrg_offset_offset
@@ -1391,13 +1500,7 @@ function(setup_blocks_unshaded_textured_dithered_unswizzled_indirect)
   sb_untex_span_start x0, \dithered
   subs w6, w6, #1
   b.eq 5f
-
-4:
-  sb_untex_block \dithered, 1, 0
-  str q6, [x9], #16
-  prfm pldl1keep, [x9]
-  subs w6, w6, #1
-  b.ne 4b
+  sbu_span_blocks \dithered, 1
 
 5:
   ldrh w15, [x5, #edge_data_right_mask_offset]
@@ -1413,6 +1516,9 @@ function(setup_blocks_unshaded_textured_dithered_unswizzled_indirect)
   add x4, x4, #4
   subs w1, w1, #1
   b.ne 0b
+  ldp d10, d11, [sp, #16]
+  ldp d12, d13, [sp, #32]
+  ldp d8, d9, [sp], #48
 9:
   ret
 .endm
@@ -1759,6 +1865,148 @@ function(texture_blocks_16bpp)
 // v20-v22: pixels_r/g/b, v23: pixels, v24: zero_mask,
 // v26: msb_mask, v27: fb_pixels, v28: { 4 x8, 128 x8 }
 
+// A load miss stalls the whole A53 pipeline, so framebuffer lines are
+// prefetched for a block this many blocks ahead (the reads may go past
+// num_blocks, which is harmless as blocks[] is larger than MAX_BLOCKS).
+#ifndef FB_PREFETCH_BLOCKS
+#define FB_PREFETCH_BLOCKS 4
+#endif
+
+// One block of shade_blocks_*_textured_modulated_* split into steps, so that
+// two blocks can be interleaved to hide NEON latencies on in-order cores.
+// p: block ptr, x: fb ptr (direct), others are v register numbers:
+// t: texels, c1: r|g color, c2: b color (| draw_mask_bits when shaded),
+// d: draw mask, r: texels_r|g, b: texels_b, p0-p3: pixels, z: zero mask,
+// f: fb pixels
+.macro smb_step n, shading, dithering, target, p, x, t, c1, c2, d, r, b, p0, p1, p2, p3, z, f
+.if \n == 0
+.ifc \target, direct
+  ldr \x, [\p, #block_fb_ptr_offset]
+.endif
+.elseif \n == 1
+  ldr q\t, [\p]                             // texels
+.elseif \n == 2
+.ifc \shading, shaded
+  ldp q\c1, q\c2, [\p, #16]                 // r, g | b, draw_mask_bits
+.else
+  ldr h\d, [\p, #block_draw_mask_bits_offset]
+.endif
+.elseif \n == 3
+.ifc \dithering, dithered
+  ldur q\p0, [\p, #block_dither_offsets_offset]
+.endif
+.elseif \n == 4
+.ifc \target, direct
+  ldr q\f, [\x]                             // fb_pixels
+.endif
+.elseif \n == 5
+  xtn v\r\().8b, v\t\().8h
+.elseif \n == 6
+  shrn v\b\().8b, v\t\().8h, #7
+.elseif \n == 7
+  shrn2 v\r\().16b, v\t\().8h, #5
+.elseif \n == 8
+.ifc \shading, shaded
+  dup v\d\().8h, v\c2\().h[4]
+.else
+  dup v\d\().8h, v\d\().h[0]
+.endif
+.elseif \n == 9
+  ushr v\b\().8b, v\b\().8b, #3             // texels_b
+.elseif \n == 10
+  and v\r\().16b, v\r\().16b, v1.16b        // texels_r | texels_g
+.elseif \n == 11
+.ifc \dithering, dithered
+  mov v\p1\().16b, v\p0\().16b
+  mov v\p2\().16b, v\p0\().16b
+.endif
+.elseif \n == 12
+.ifc \dithering, dithered
+  umlal v\p0\().8h, v\r\().8b, v\c1\().8b
+.else
+  umull v\p0\().8h, v\r\().8b, v\c1\().8b
+.endif
+.elseif \n == 13
+.ifc \dithering, dithered
+  umlal2 v\p1\().8h, v\r\().16b, v\c1\().16b
+.else
+  umull2 v\p1\().8h, v\r\().16b, v\c1\().16b
+.endif
+.elseif \n == 14
+.ifc \dithering, dithered
+  umlal v\p2\().8h, v\b\().8b, v\c2\().8b
+.else
+  umull v\p2\().8h, v\b\().8b, v\c2\().8b
+.endif
+.elseif \n == 15
+  cmtst v\d\().8h, v\d\().8h, v3.8h
+.elseif \n == 16
+  cmeq v\z\().8h, v\t\().8h, #0
+.elseif \n == 17
+  and v\p3\().16b, v\t\().16b, v2.16b
+.elseif \n == 18
+  sqshrun v\p0\().8b, v\p0\().8h, #4
+.elseif \n == 19
+  sqshrun v\p1\().8b, v\p1\().8h, #4
+.elseif \n == 20
+  sqshrun2 v\p1\().16b, v\p2\().8h, #4
+.elseif \n == 21
+  orr v\d\().16b, v\d\().16b, v\z\().16b    // draw_mask |= zero_mask
+.elseif \n == 22
+.ifc \target, direct
+  orr v\p3\().16b, v\p3\().16b, v26.16b
+.endif
+.elseif \n == 23
+  ushr v\p0\().8b, v\p0\().8b, #3
+.elseif \n == 24
+  bic v\p1\().16b, v\p1\().16b, v0.16b
+.elseif \n == 25
+  uaddw v\p3\().8h, v\p3\().8h, v\p0\().8b
+.elseif \n == 26
+  umlal v\p3\().8h, v\p1\().8b, v28.8b
+.elseif \n == 27
+  umlal2 v\p3\().8h, v\p1\().16b, v28.16b
+.elseif \n == 28
+.ifc \target, direct
+  bit v\p3\().16b, v\f\().16b, v\d\().16b
+  str q\p3, [\x]
+.else
+  stp q\d, q\p3, [\p]
+.endif
+.endif
+.endm
+
+#define SMB_REGS_A(p) p, x3, 4, 5, 7, 16, 17, 19, 20, 21, 22, 23, 24, 27
+
+.macro smb_one shading, dithering, target, p
+.irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28
+  smb_step \n, \shading, \dithering, \target, SMB_REGS_A(\p)
+.endr
+.endm
+
+// block a at x2, block b at x4, fb ptrs (direct) already in x3, x5
+.macro smb_two shading, dithering, target
+.irp n, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28
+.ifc \target, direct
+.if \n == 2
+  ldr x9, [x2, #block_fb_ptr_offset + FB_PREFETCH_BLOCKS * block_struct_size]
+.elseif \n == 6
+  ldr x10, [x4, #block_fb_ptr_offset + FB_PREFETCH_BLOCKS * block_struct_size]
+.elseif \n == 10
+  prfm pldl1keep, [x9]
+.elseif \n == 14
+  prfm pldl1keep, [x10]
+.endif
+.endif
+  smb_step \n, \shading, \dithering, \target, SMB_REGS_A(x2)
+.ifc \shading, shaded
+  smb_step \n, \shading, \dithering, \target, x4, x5, 8, 9, 10, 11, 12, 13, 14, 15, 18, 25, 29, 30
+.else
+  smb_step \n, \shading, \dithering, \target, x4, x5, 8, 5, 7, 11, 12, 13, 14, 15, 18, 25, 29, 30
+.endif
+.endr
+.endm
+
 .macro shade_blocks_textured_modulated_builder shading, dithering, target
 function(shade_blocks_\shading\()_textured_modulated_\dithering\()_\target)
 .ifc \shading, unshaded
@@ -1776,6 +2024,10 @@ function(shade_blocks_\shading\()_textured_modulated_\dithering\()_\target)
   dup v5.8b, v5.b[0]
   mov v5.d[1], v6.d[0]
 .endif
+  stp d8, d9, [sp, #-64]!
+  stp d10, d11, [sp, #16]
+  stp d12, d13, [sp, #32]
+  stp d14, d15, [sp, #48]
   ldrh w1, [x0, #psx_gpu_num_blocks_offset]
   ldr q3, [x0]                              // test_mask
 .ifc \target, direct
@@ -1790,69 +2042,43 @@ function(shade_blocks_\shading\()_textured_modulated_\dithering\()_\target)
   movi v29.16b, #128
   mov v28.d[1], v29.d[0]
 
-1:
-.ifc \target, direct
-  ldr x3, [x2, #block_fb_ptr_offset]
-.endif
-  ldr q4, [x2]                              // texels
-.ifc \shading, shaded
-  ldp q5, q7, [x2, #16]                     // r, g | b, draw_mask_bits
-.else
-  ldr h16, [x2, #block_draw_mask_bits_offset]
-.endif
-.ifc \dithering, dithered
-  ldur q20, [x2, #block_dither_offsets_offset]
-.endif
-.ifc \target, direct
-  ldr q27, [x3]                             // fb_pixels
-.endif
-  xtn v17.8b, v4.8h
-  shrn v19.8b, v4.8h, #7
-  shrn2 v17.16b, v4.8h, #5
-.ifc \shading, shaded
-  dup v16.8h, v7.h[4]
-.else
-  dup v16.8h, v16.h[0]
-.endif
-  ushr v19.8b, v19.8b, #3                   // texels_b
-  and v17.16b, v17.16b, v1.16b              // texels_r | texels_g
-.ifc \dithering, dithered
-  mov v21.16b, v20.16b
-  mov v22.16b, v20.16b
-  umlal v20.8h, v17.8b, v5.8b
-  umlal2 v21.8h, v17.16b, v5.16b
-  umlal v22.8h, v19.8b, v7.8b
-.else
-  umull v20.8h, v17.8b, v5.8b
-  umull2 v21.8h, v17.16b, v5.16b
-  umull v22.8h, v19.8b, v7.8b
-.endif
-  cmtst v16.8h, v16.8h, v3.8h
-  cmeq v24.8h, v4.8h, #0
-  and v23.16b, v4.16b, v2.16b
-  sqshrun v20.8b, v20.8h, #4
-  sqshrun v21.8b, v21.8h, #4
-  sqshrun2 v21.16b, v22.8h, #4
-  orr v16.16b, v16.16b, v24.16b             // draw_mask |= zero_mask
-.ifc \target, direct
-  orr v23.16b, v23.16b, v26.16b
-.endif
-  ushr v20.8b, v20.8b, #3
-  bic v21.16b, v21.16b, v0.16b
-  uaddw v23.8h, v23.8h, v20.8b
-  umlal v23.8h, v21.8b, v28.8b
-  umlal2 v23.8h, v21.16b, v28.16b
-  subs w1, w1, #1
-.ifc \target, direct
-  bit v23.16b, v27.16b, v16.16b
-  str q23, [x3]
-.else
-  stp q16, q23, [x2]
-.endif
+  // odd block first, then pairs
+  tbz w1, #0, 2f
+  smb_one \shading, \dithering, \target, x2
   add x2, x2, #block_struct_size
-  b.ne 1b
+  subs w1, w1, #1
+  b.eq 9f
 
+2:
+  add x4, x2, #block_struct_size
+.ifc \target, direct
+  // b's fb_pixels are loaded before a is stored, unless they overlap
+  ldr x3, [x2, #block_fb_ptr_offset]
+  ldr x5, [x4, #block_fb_ptr_offset]
+  sub x6, x5, x3
+  add x6, x6, #14
+  cmp x6, #28
+  b.ls 5f
+.endif
+  smb_two \shading, \dithering, \target
+3:
+  add x2, x2, #block_struct_size * 2
+  subs w1, w1, #2
+  b.ne 2b
+
+9:
+  ldp d10, d11, [sp, #16]
+  ldp d12, d13, [sp, #32]
+  ldp d14, d15, [sp, #48]
+  ldp d8, d9, [sp], #64
   ret
+
+.ifc \target, direct
+5:
+  smb_one \shading, \dithering, \target, x2
+  smb_one \shading, \dithering, \target, x4
+  b 3b
+.endif
 .endm
 
 shade_blocks_textured_modulated_builder shaded, dithered, direct
@@ -3748,9 +3974,16 @@ function(update_texture_4bpp_cache)
   mov x10, #4096
   movi v7.16b, #0x0F
   add x11, x3, #2048                          // vram_ptr_b
+  // vram rows are 2 cache lines wide here: prefetch the 2nd line while
+  // the 1st is processed, then the 1st line of the next 16 rows
+  mov x15, #64
+  mov x14, #(16 * 2048 - 64)
+  mov x13, x15                                // prefetch offset
 
  0:
+  prfm pldl1keep, [x3, x13]
   ld1 { v0.8b }, [x3], x10
+  prfm pldl1keep, [x11, x13]
   ld1 { v1.8b }, [x11], x10
   subs w8, w8, #1
   and v2.8b, v0.8b, v7.8b                     // low nibbles
@@ -3767,10 +4000,13 @@ function(update_texture_4bpp_cache)
   add x11, x11, #8
   sub x3, x3, #(16 * 2048)
   sub x11, x11, #(16 * 2048)
+  cmp w7, #9                                  // next tile in the 2nd line?
+  csel x13, x14, x13, eq
   subs w7, w7, #1
   b.ne 0b
 
   mov w7, #16
+  mov x13, x15
   add x3, x3, #(16 * 2048)
   add x11, x11, #(16 * 2048)
   sub x3, x3, #(8 * 16)
@@ -3801,11 +4037,19 @@ function(update_texture_8bpp_cache_slice)
   mov w8, #4                                  // sub_y
   mov x10, #4096
   add x11, x3, #2048                          // vram_ptr_b
+  // same prefetch scheme as update_texture_4bpp_cache
+  mov x15, #64
+  mov x14, #(16 * 2048 - 64)
+  mov x13, x15                                // prefetch offset
 
  0:
+  prfm pldl1keep, [x3, x13]
   ld1 { v0.16b }, [x3], x10
+  prfm pldl1keep, [x11, x13]
   ld1 { v1.16b }, [x11], x10
+  prfm pldl1keep, [x3, x13]
   ld1 { v2.16b }, [x3], x10
+  prfm pldl1keep, [x11, x13]
   ld1 { v3.16b }, [x11], x10
   subs w8, w8, #1
   st1 { v0.16b, v1.16b, v2.16b, v3.16b }, [x2], #64
@@ -3816,10 +4060,13 @@ function(update_texture_8bpp_cache_slice)
   add x11, x11, #16
   sub x3, x3, #(16 * 2048)
   sub x11, x11, #(16 * 2048)
+  cmp w7, #5                                  // next tile in the 2nd line?
+  csel x13, x14, x13, eq
   subs w7, w7, #1
   b.ne 0b
 
   mov w7, #8
+  mov x13, x15
   add x3, x3, #(16 * 2048)
   add x11, x11, #(16 * 2048)
   sub x3, x3, #(8 * 16)

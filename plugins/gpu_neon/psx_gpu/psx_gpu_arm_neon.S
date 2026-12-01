@@ -6146,8 +6146,16 @@ function(update_texture_4bpp_cache)
 
   add vram_ptr_b, vram_ptr_a, #2048
 
+  @ vram rows are 2 cache lines wide here: prefetch the 2nd line while
+  @ the 1st is processed, then the 1st line of the next 16 rows
+  mov r1, #64
+  movw r14, #(16 * 2048 - 64)
+  mov r12, r1
+
  0:
+  pld [vram_ptr_a, r12]
   vld1.u32 { texel_block_a }, [vram_ptr_a, :64], c_4096
+  pld [vram_ptr_b, r12]
   vld1.u32 { texel_block_b }, [vram_ptr_b, :64], c_4096
 
   vmovl.u8 texel_block_expanded_a, texel_block_a
@@ -6178,10 +6186,14 @@ function(update_texture_4bpp_cache)
   sub vram_ptr_a, vram_ptr_a, #(16 * 2048)
   sub vram_ptr_b, vram_ptr_b, #(16 * 2048)
 
+  cmp tile_x, #9                                @ next tile in the 2nd line?
+  moveq r12, r14
+
   subs tile_x, tile_x, #1
   bne 0b
 
   mov tile_x, #16
+  mov r12, r1
   add vram_ptr_a, vram_ptr_a, #(16 * 2048)
   add vram_ptr_b, vram_ptr_b, #(16 * 2048)
 
@@ -6246,10 +6258,19 @@ function(update_texture_8bpp_cache_slice)
 
   add vram_ptr_b, vram_ptr_a, #2048
 
+  @ same prefetch scheme as update_texture_4bpp_cache
+  mov r1, #64
+  movw r14, #(16 * 2048 - 64)
+  mov r12, r1
+
  0:
+  pld [vram_ptr_a, r12]
   vld1.u32 { texels_a }, [vram_ptr_a, :128], c_4096
+  pld [vram_ptr_b, r12]
   vld1.u32 { texels_b }, [vram_ptr_b, :128], c_4096
+  pld [vram_ptr_a, r12]
   vld1.u32 { texels_c }, [vram_ptr_a, :128], c_4096
+  pld [vram_ptr_b, r12]
   vld1.u32 { texels_d }, [vram_ptr_b, :128], c_4096
 
   vst1.u32 { texels_a, texels_b }, [texture_page_ptr, :256]!
@@ -6266,10 +6287,14 @@ function(update_texture_8bpp_cache_slice)
   sub vram_ptr_a, vram_ptr_a, #(16 * 2048)
   sub vram_ptr_b, vram_ptr_b, #(16 * 2048)
 
+  cmp tile_x, #5                                @ next tile in the 2nd line?
+  moveq r12, r14
+
   subs tile_x, tile_x, #1
   bne 0b
 
   mov tile_x, #8
+  mov r12, r1
 
   add vram_ptr_a, vram_ptr_a, #(16 * 2048)
   add vram_ptr_b, vram_ptr_b, #(16 * 2048)
