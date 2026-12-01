@@ -61,11 +61,11 @@ static void *get_enhancement_bufer(int *x, int *y, int *w, int *h,
   if (ret == NULL)
     return NULL;
 
-  *x *= 2;
-  *y *= 2;
-  *w = *w * 2;
-  *h = *h * 2;
-  *vram_h = 1024;
+  *x <<= egpu.enhancement_shift_x;
+  *y <<= egpu.enhancement_shift_y;
+  *w <<= egpu.enhancement_shift_x;
+  *h <<= egpu.enhancement_shift_y;
+  *vram_h = 512 << egpu.enhancement_shift_y;
   return ret;
 }
 
@@ -110,6 +110,28 @@ void renderer_finish(void)
   initialized = 0;
 }
 
+// copy vram to an enhancement buffer, scaling as configured
+static void enhancement_copy_tiles8(u16 *dst, const u16 *src, int w8, int h)
+{
+  int i;
+  if (egpu.enhancement_shift_x && egpu.enhancement_shift_y) {
+    scale2x_tiles8(dst, src, w8, h);
+    return;
+  }
+  if (egpu.enhancement_shift_x) {
+    for (; h > 0; h--, src += 1024, dst += 1024) {
+      for (i = 0; i < w8 * 8; i++)
+        dst[i * 2] = dst[i * 2 + 1] = src[i];
+    }
+  }
+  else {
+    for (; h > 0; h--, src += 1024, dst += 2048) {
+      memcpy(dst, src, w8 * 8 * 2);
+      memcpy(dst + 1024, src, w8 * 8 * 2);
+    }
+  }
+}
+
 static noinline void sync_enhancement_buffers(int x, int y, int w, int h)
 {
   int i, right = x + w, bottom = y + h;
@@ -120,7 +142,7 @@ static noinline void sync_enhancement_buffers(int x, int y, int w, int h)
   int s_h = gpu.screen.vres;
   if (gpu.screen.y < 0)
     s_h -= gpu.screen.y;
-  s_w = min(s_w, 512);
+  s_w = min(s_w, egpu.enhancement_shift_x ? 512 : 1024);
   for (i = 0; i < ARRAY_SIZE(egpu.enhancement_scanouts); i++) {
     const struct psx_gpu_scanout *s = &egpu.enhancement_scanouts[i];
     u16 *dst = select_enhancement_buf_by_index(&egpu, i);
@@ -137,7 +159,8 @@ static noinline void sync_enhancement_buffers(int x, int y, int w, int h)
     // 16-byte align for the asm version
     x2 += x1 & 7;
     x1 &= ~7;
-    scale2x_tiles8(dst + y1 * 1024*2 + x1 * 2,
+    enhancement_copy_tiles8(dst + (y1 << egpu.enhancement_shift_y) * 1024
+        + (x1 << egpu.enhancement_shift_x),
         src + y1 * 1024 + x1, (x2 - x1 + 7) / 8u, y2 - y1);
   }
 }
@@ -221,8 +244,10 @@ void renderer_set_config(const struct rearmed_cbs *cbs)
   }
   */
 
+  // enhancement_enable: 0 off, 1 width, 2 height, 3 both
+  egpu.enhancement_shift_x = cbs->gpu_neon.enhancement_enable & 1;
+  egpu.enhancement_shift_y = (cbs->gpu_neon.enhancement_enable >> 1) & 1;
   egpu.hack_disable_main = cbs->gpu_neon.enhancement_no_main;
-  egpu.hack_texture_adj = cbs->gpu_neon.enhancement_tex_adj;
   if (gpu.state.enhancement_enable) {
     if (gpu.mmap != NULL && egpu.enhancement_buf_ptr == NULL)
       map_enhancement_buffer();

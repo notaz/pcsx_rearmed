@@ -633,12 +633,14 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "pcsx_rearmed_neon_enhancement_enable",
       "(GPU) Enhanced Resolution",
       "Enhanced Resolution",
-      "Render games that do not already run in high resolution video modes (480i, 512i) at twice the native internal resolution. Improves the fidelity of 3D models at the expense of increased performance requirements. 2D elements are generally unaffected by this setting.",
+      "Render games that do not already run in high resolution video modes (480i, 512i) at twice the native internal resolution. Improves the fidelity of 3D models at the expense of increased performance requirements. 2D elements are generally unaffected by this setting. 'Width only' also works for games using 480i mode.",
       NULL,
       "gpu_neon",
       {
          { "disabled", NULL },
          { "enabled",  NULL },
+         { "width",    "Width only" },
+         { "height",   "Height only" },
          { NULL, NULL },
       },
       "disabled",
@@ -656,20 +658,6 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { NULL, NULL },
       },
       "disabled",
-   },
-   {
-      "pcsx_rearmed_neon_enhancement_tex_adj_v2",
-      "(GPU) Enhanced Resolution Texture Adjustment",
-      "Enh. Res. Texture Fixup",
-      "('Enhanced Resolution' Hack) Solves some texturing issues in some games in Enhanced Resolution mode. May cause a small performance hit.",
-      NULL,
-      "gpu_neon",
-      {
-         { "disabled", NULL },
-         { "enabled",  NULL },
-         { NULL, NULL },
-      },
-      "enabled",
    },
 #endif /* GPU_NEON */
 #ifdef GPU_PEOPS

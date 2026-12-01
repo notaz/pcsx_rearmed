@@ -8,22 +8,36 @@
 		"psx_gpu_" #member "_offset", \
 		offsetof(psx_gpu_struct, member));
 
+#define WRITE_BLOCK_OFFSET(f, member) \
+	fprintf(f, "#define %-50s0x%zx\n", \
+		"block_" #member "_offset", \
+		offsetof(block_struct, member));
+
 int main()
 {
+	const char *fname, *guard;
 	FILE *f;
 
-	if (sizeof(f) != 4) {
+	if (sizeof(f) == 4) {
+		fname = "psx_gpu_offsets.h";
+		guard = "__P_PSX_GPU_OFFSETS_H__";
+	}
+	else if (sizeof(f) == 8) {
+		fname = "psx_gpu_offsets_arm64.h";
+		guard = "__P_PSX_GPU_OFFSETS_ARM64_H__";
+	}
+	else {
 		fprintf(stderr, "bad pointer size\n");
 		return 1;
 	}
 
-	f = fopen("psx_gpu_offsets.h", "w");
+	f = fopen(fname, "w");
 	if (f == NULL) {
 		perror("fopen");
 		return 1;
 	}
-	fputs("#ifndef __P_PSX_GPU_OFFSETS_H__\n", f);
-	fputs("#define __P_PSX_GPU_OFFSETS_H__\n\n", f);
+	fprintf(f, "#ifndef %s\n", guard);
+	fprintf(f, "#define %s\n\n", guard);
 
 	//WRITE_OFFSET(f, test_mask);
 	WRITE_OFFSET(f, uvrg);
@@ -76,7 +90,8 @@ int main()
 	//WRITE_OFFSET(f, clut_settings);
 	//WRITE_OFFSET(f, texture_settings);
 	WRITE_OFFSET(f, reciprocal_table_ptr);
-	WRITE_OFFSET(f, hacks_active);
+	WRITE_OFFSET(f, enhancement_shift_x);
+	WRITE_OFFSET(f, enhancement_shift_y);
 	WRITE_OFFSET(f, saved_tmp);
 	//WRITE_OFFSET(f, saved_q4_q7);
 	WRITE_OFFSET(f, blocks);
@@ -87,7 +102,17 @@ int main()
 	//WRITE_OFFSET(f, texture_8bpp_even_cache);
 	//WRITE_OFFSET(f, texture_8bpp_odd_cache);
 
-	fputs("\n#endif /* __P_PSX_GPU_OFFSETS_H__ */\n", f);
+	fputs("\n", f);
+	WRITE_BLOCK_OFFSET(f, uv);
+	WRITE_BLOCK_OFFSET(f, r);
+	WRITE_BLOCK_OFFSET(f, g);
+	WRITE_BLOCK_OFFSET(f, b);
+	WRITE_BLOCK_OFFSET(f, draw_mask_bits);
+	WRITE_BLOCK_OFFSET(f, fb_ptr);
+	WRITE_BLOCK_OFFSET(f, dither_offsets);
+	fprintf(f, "#define %-50s0x%zx\n", "block_struct_size", sizeof(block_struct));
+
+	fprintf(f, "\n#endif /* %s */\n", guard);
 	fclose(f);
 
 	return 0;

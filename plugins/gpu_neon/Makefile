@@ -9,6 +9,8 @@ CFLAGS += -DTEXTURE_CACHE_4BPP -DTEXTURE_CACHE_8BPP
 CFLAGS += -DGPU_NEON -DNEON_BUILD
 ifeq "$(HAVE_NEON_ASM)" "1"
 SRC += psx_gpu/psx_gpu_arm_neon.S
+else ifneq (,$(filter $(ARCH),aarch64 arm64))
+SRC += psx_gpu/psx_gpu_arm64_neon.S
 else
 SRC += psx_gpu/psx_gpu_simd.c
 CFLAGS += -DSIMD_BUILD

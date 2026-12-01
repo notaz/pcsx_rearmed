@@ -236,8 +236,131 @@ static void setup_sprite_untextured_4x(psx_gpu_struct *psx_gpu, s32 x, s32 y,
   setup_sprite_untextured(psx_gpu, x, y, u, v, width, height, color);
 }
 
+// same as setup_sprite_16bpp_split(), but each 8 texels take 4 blocks here
+#define SPRITE_16BPP_4X_MAX_WIDTH (8 * (MAX_BLOCKS_PER_ROW / 4 - 2))
+
+static void setup_sprite_16bpp_4x_split(psx_gpu_struct *psx_gpu, s32 x, s32 y,
+ s32 u, s32 v, s32 width, s32 height, u32 color)
+{
+  const s32 w = SPRITE_16BPP_4X_MAX_WIDTH;
+  while (width > w)
+  {
+    setup_sprite_16bpp_4x(psx_gpu, x, y, u, v, w, height, color);
+    x += w * 2;
+    u = (u + w) & 0xff;
+    width -= w;
+  }
+  setup_sprite_16bpp_4x(psx_gpu, x, y, u, v, width, height, color);
+}
+
+// Textured sprites for enhancement modes that scale only one axis, which the
+// 4x setup functions can't handle. Reads texels directly from vram (same as
+// the texture caches would have) and produces final 16bpp texels for the
+// 16bpp sprite handlers. x, y are output coordinates, u, v, width, height are
+// in source texels.
+static void setup_sprite_textured_scaled(psx_gpu_struct *psx_gpu, s32 x, s32 y,
+ u32 u, u32 v, s32 width, s32 height)
+{
+  u32 sx = psx_gpu->enhancement_shift_x;
+  u32 sy = psx_gpu->enhancement_shift_y;
+  u32 texture_mode = (psx_gpu->render_state_base >> 8) & 0x3;
+  u32 page = psx_gpu->current_texture_page;
+  u32 page_x = (page & 0xF) * 64;
+  const u16 *page_ptr = psx_gpu->vram_ptr + (page >> 4) * 256 * 1024;
+  const u16 *clut = psx_gpu->clut_ptr;
+  u32 mask_w = psx_gpu->texture_mask_width;
+  u32 mask_h = psx_gpu->texture_mask_height;
+  u32 win_x = psx_gpu->texture_window_x;
+  u32 win_y = psx_gpu->texture_window_y;
+  s32 out_w = width << sx, out_h = height << sy;
+  s32 block_x0 = x & ~7, block_x1 = (x + out_w + 7) & ~7;
+  u32 num_blocks = psx_gpu->num_blocks;
+  block_struct *block = psx_gpu->blocks + num_blocks;
+  u16 texels[1024 + 8];
+  s32 oy, i, bx;
+
+  for(oy = 0; oy < out_h; oy++)
+  {
+    // texels of the source row, only refetched when it changes
+    if((oy & ((1 << sy) - 1)) == 0)
+    {
+      const u16 *row = page_ptr +
+       (win_y + ((v + (oy >> sy)) & mask_h)) * 1024;
+      for(i = 0; i < width; i++)
+      {
+        u32 tu = win_x + ((u + i) & mask_w);
+        u32 t;
+        switch(texture_mode)
+        {
+          case TEXTURE_MODE_4BPP:
+            t = row[page_x + (tu >> 2)];
+            t = clut[(t >> ((tu & 3) * 4)) & 0xF];
+            break;
+          case TEXTURE_MODE_8BPP:
+            t = row[(page_x + (tu >> 1)) & 1023];
+            t = clut[(t >> ((tu & 1) * 8)) & 0xFF];
+            break;
+          default:
+            t = row[page_x + tu];
+            break;
+        }
+        texels[i] = t;
+      }
+    }
+
+    for(bx = block_x0; bx < block_x1; bx += 8)
+    {
+      u32 draw_mask_bits = 0;
+
+      if(num_blocks >= MAX_BLOCKS)
+      {
+        psx_gpu->num_blocks = num_blocks;
+        flush_render_block_buffer(psx_gpu);
+        num_blocks = 0;
+        block = psx_gpu->blocks;
+      }
+
+      for(i = 0; i < 8; i++)
+      {
+        s32 px = bx + i - x;
+        if((u32)px < (u32)out_w)
+          block->texels.e[i] = texels[px >> sx];
+        else
+        {
+          block->texels.e[i] = 0;
+          draw_mask_bits |= 1 << i;
+        }
+      }
+      block->draw_mask_bits = draw_mask_bits;
+      block->fb_ptr = psx_gpu->vram_out_ptr + (y + oy) * 1024 + bx;
+      block++;
+      num_blocks++;
+    }
+  }
+  psx_gpu->num_blocks = num_blocks;
+}
+
+// textured sprites for the height-only enhancement mode: 1x setup for every
+// output row, each source row twice
+static void setup_sprite_textured_1x2(psx_gpu_struct *psx_gpu,
+ setup_sprite_function_type *setup, s32 x, s32 y, u32 u, u32 v, s32 width,
+ s32 height, u32 color)
+{
+  s32 r;
+  for(r = 0; r < height; r++)
+  {
+    u32 vr = (v + r) & 0xFF;
+    setup(psx_gpu, x, y + r * 2, u, vr, width, 1, color);
+    setup(psx_gpu, x, y + r * 2 + 1, u, vr, width, 1, color);
+  }
+}
+
 #define setup_sprite_blocks_switch_textured_4x(texture_mode)                   \
-  setup_sprite_##texture_mode##_4x                                             \
+  setup_sprite_sel_##texture_mode##_4x                                         \
+
+#define setup_sprite_sel_4bpp_4x  setup_sprite_4bpp_4x
+#define setup_sprite_sel_8bpp_4x  setup_sprite_8bpp_4x
+#define setup_sprite_sel_16bpp_4x setup_sprite_16bpp_4x_split
 
 #define setup_sprite_blocks_switch_untextured_4x(texture_mode)                 \
   setup_sprite_untextured_4x                                                   \
@@ -345,7 +468,8 @@ void render_sprite_4x(psx_gpu_struct *psx_gpu, s32 x, s32 y, u32 u, u32 v,
   }
 
   end_x = psx_gpu->viewport_end_x;
-  if (end_x - psx_gpu->viewport_start_x + 1 > 512)
+  if (psx_gpu->enhancement_shift_x &&
+      end_x - psx_gpu->viewport_start_x + 1 > 512)
     end_x = psx_gpu->viewport_start_x + 511;
 
   if(x_right > end_x)
@@ -361,8 +485,8 @@ void render_sprite_4x(psx_gpu_struct *psx_gpu, s32 x, s32 y, u32 u, u32 v,
     return;
   psx_gpu->vram_out_ptr = psx_gpu->enhancement_current_buf_ptr;
 
-  x *= 2;
-  y *= 2;
+  x <<= psx_gpu->enhancement_shift_x;
+  y <<= psx_gpu->enhancement_shift_y;
 
 #ifdef PROFILE
   span_pixels += width * height;
@@ -402,7 +526,40 @@ void render_sprite_4x(psx_gpu_struct *psx_gpu, s32 x, s32 y, u32 u, u32 v,
    &(render_sprite_block_handlers_4x[render_state]);
   psx_gpu->render_block_handler = render_block_handler;
 
-  ((setup_sprite_function_type *)render_block_handler->setup_blocks)
-   (psx_gpu, x, y, u, v, width, height, color);
+  if (psx_gpu->enhancement_shift_x && psx_gpu->enhancement_shift_y)
+  {
+    ((setup_sprite_function_type *)render_block_handler->setup_blocks)
+     (psx_gpu, x, y, u, v, width, height, color);
+  }
+  else if (!(render_state & RENDER_FLAGS_TEXTURE_MAP))
+  {
+    setup_sprite_untextured(psx_gpu, x, y, u, v,
+     width << psx_gpu->enhancement_shift_x,
+     height << psx_gpu->enhancement_shift_y, color);
+  }
+  else if (psx_gpu->enhancement_shift_y)
+  {
+    setup_sprite_textured_1x2(psx_gpu, (setup_sprite_function_type *)
+     render_sprite_block_handlers[render_state].setup_blocks,
+     x, y, u, v, width, height, color);
+  }
+  else
+  {
+    // the 4bpp and 16bpp handlers are the same, 8bpp needs a switch to
+    // 16bpp (no clut lookup) and can't share a flush with other blocks
+    u32 is_8bpp = ((render_state >> 8) & 0x3) == TEXTURE_MODE_8BPP;
+    if (is_8bpp)
+    {
+      flush_render_block_buffer(psx_gpu);
+      psx_gpu->render_block_handler = &(render_sprite_block_handlers_4x[
+       (render_state & ~0x300) | (TEXTURE_MODE_16BPP << 8)]);
+    }
+    setup_sprite_textured_scaled(psx_gpu, x, y, u, v, width, height);
+    if (is_8bpp)
+    {
+      flush_render_block_buffer(psx_gpu);
+      psx_gpu->render_block_handler = render_block_handler;
+    }
+  }
 }
 

@@ -87,7 +87,7 @@ struct psx_gpu {
     uint32_t allow_interlace:2;         // 0 off, 1 on, 2 guess, 3 on_db
     uint32_t blanked:1;
     uint32_t use_alternative_flip:1;
-    uint32_t enhancement_enable:1;
+    uint32_t enhancement_enable:2;      // 0 off, 1 width, 2 height, 3 both
     uint32_t enhancement_active:1;
     uint32_t enhancement_was_active:1;
     uint32_t downscale_enable:1;
@@ -135,6 +135,17 @@ struct psx_gpu {
 };
 
 extern struct psx_gpu gpu;
+
+// log2 of the enhanced resolution scale for each axis
+static inline int gpu_enhancement_shift_x(const struct psx_gpu *gpu)
+{
+  return gpu->state.enhancement_enable & 1;
+}
+
+static inline int gpu_enhancement_shift_y(const struct psx_gpu *gpu)
+{
+  return gpu->state.enhancement_enable >> 1;
+}
 
 extern const unsigned char cmd_lengths[256];
 

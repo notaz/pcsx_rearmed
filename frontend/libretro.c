@@ -414,9 +414,12 @@ static void CrosshairDimensions(int port, struct CrosshairInfo *info) {
    else
       info->pos_x = (gunx + 32767.0f) * vout_width / 65534.0f;
    info->pos_y = (guny + 32767.0f) * vout_height / 65534.0f - vout_height;
-   info->thickness = pl_rearmed_cbs.gpu_neon.enhancement_enable ? 4 : 2;
-   info->size_x = psx_w * (pl_rearmed_cbs.gpu_neon.enhancement_enable ? 2 : 1) / 40.0f;
-   info->size_y = psx_h * (pl_rearmed_cbs.gpu_neon.enhancement_enable ? 2 : 1) * (4.0f / 3.0f) / 40.0f;
+   // enhancement_enable: 0 off, 1 width, 2 height, 3 both
+   int enh = pl_rearmed_cbs.gpu_neon.enhancement_enable;
+   int enh_x = enh & 1, enh_y = (enh >> 1) & 1;
+   info->thickness = enh ? 4 : 2;
+   info->size_x = psx_w * (enh_x ? 2 : 1) / 40.0f;
+   info->size_y = psx_h * (enh_y ? 2 : 1) * (4.0f / 3.0f) / 40.0f;
 }
 
 static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
@@ -428,7 +431,7 @@ static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
    unsigned char *dest = vout_buf_ptr;
    const unsigned char *vram = vram_;
    int dstride = vout_pitch_b, h1;
-   int enhres = w > psx_w;
+   int enhres = w > psx_w || h > psx_h;
    u32 vram_mask = enhres ? ~0 : 0xfffff;
    int w_blit = min(w, vout_width);
    int port = 0, hwrapped;
@@ -2473,10 +2476,14 @@ static void update_variables(bool in_flight)
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
    {
-      if (strcmp(var.value, "disabled") == 0)
-         pl_rearmed_cbs.gpu_neon.enhancement_enable = 0;
-      else if (strcmp(var.value, "enabled") == 0)
+      if (strcmp(var.value, "enabled") == 0)
+         pl_rearmed_cbs.gpu_neon.enhancement_enable = 3;
+      else if (strcmp(var.value, "width") == 0)
          pl_rearmed_cbs.gpu_neon.enhancement_enable = 1;
+      else if (strcmp(var.value, "height") == 0)
+         pl_rearmed_cbs.gpu_neon.enhancement_enable = 2;
+      else // disabled
+         pl_rearmed_cbs.gpu_neon.enhancement_enable = 0;
    }
 
    var.value = NULL;
@@ -2488,17 +2495,6 @@ static void update_variables(bool in_flight)
          pl_rearmed_cbs.gpu_neon.enhancement_no_main = 1;
       else
          pl_rearmed_cbs.gpu_neon.enhancement_no_main = 0;
-   }
-
-   var.value = NULL;
-   var.key = "pcsx_rearmed_neon_enhancement_tex_adj_v2";
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-   {
-      if (strcmp(var.value, "enabled") == 0)
-         pl_rearmed_cbs.gpu_neon.enhancement_tex_adj = 1;
-      else
-         pl_rearmed_cbs.gpu_neon.enhancement_tex_adj = 0;
    }
 #endif
 

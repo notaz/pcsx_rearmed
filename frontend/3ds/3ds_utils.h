@@ -5,10 +5,6 @@
 #error CTRULIB_2 is required
 #endif
 
-#define MEMOP_PROT      6
-#define MEMOP_MAP       4
-#define MEMOP_UNMAP     5
-
 #define DEBUG_HOLD() do{printf("%s@%s:%d.\n",__FUNCTION__, __FILE__, __LINE__);fflush(stdout);wait_for_input();}while(0)
 
 void wait_for_input(void);

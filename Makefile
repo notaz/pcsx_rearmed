@@ -42,14 +42,7 @@ endif
 #DRC_DBG = 1
 #PCNT = 1
 
-# Suppress minor warnings for dependencies
-deps/%: CFLAGS += -Wno-unused -Wno-unused-function
-
-all: config.mak target_ plugins_
-
-ifeq ($(platform), libounce)
-all: $(TARGET_NRO)
-endif
+all: config.mak target_ plugins_ $(EXTRA_TARGETS)
 
 ifndef NO_CONFIG_MAK
 ifneq ($(wildcard config.mak),)
@@ -67,6 +60,14 @@ config.mak:
 endif
 
 -include Makefile.local
+
+# separate object dir for each platform/arch so that builds don't mix
+OBJDIR ?= obj/$(PLATFORM)$(if $(ARCH),-$(ARCH))
+# remembers the OBJDIR $(TARGET) was last linked from
+TARGET_STAMP = obj/$(notdir $(TARGET)).objdir
+
+# Suppress minor warnings for dependencies
+$(OBJDIR)/deps/%: CFLAGS += -Wno-unused -Wno-unused-function
 
 CC_LINK ?= $(CC)
 CC_AS ?= $(CC)
@@ -113,26 +114,26 @@ ifeq "$(HAVE_NEON_ASM)" "1"
 OBJS += libpcsxcore/gte_neon.o
 OBJS += libpcsxcore/gte_nf_neon.o
 endif
-libpcsxcore/psxbios.o: CFLAGS += -Wno-nonnull
+$(OBJDIR)/libpcsxcore/psxbios.o: CFLAGS += -Wno-nonnull
 
 ifeq ($(MMAP_WIN32),1)
 CFLAGS += -Iinclude/mman -Ideps/mman
 OBJS += deps/mman/mman.o
 endif
 ifeq "$(USE_ASYNC_CDROM)" "1"
-libpcsxcore/cdrom-async.o: CFLAGS += -DUSE_ASYNC_CDROM
-frontend/libretro.o: CFLAGS += -DUSE_ASYNC_CDROM
-frontend/menu.o: CFLAGS += -DUSE_ASYNC_CDROM
+$(OBJDIR)/libpcsxcore/cdrom-async.o: CFLAGS += -DUSE_ASYNC_CDROM
+$(OBJDIR)/frontend/libretro.o: CFLAGS += -DUSE_ASYNC_CDROM
+$(OBJDIR)/frontend/menu.o: CFLAGS += -DUSE_ASYNC_CDROM
 USE_RTHREADS := 1
 endif
 ifeq "$(USE_ASYNC_GPU)" "1"
-frontend/libretro.o: CFLAGS += -DUSE_ASYNC_GPU
-frontend/menu.o: CFLAGS += -DUSE_ASYNC_GPU
+$(OBJDIR)/frontend/libretro.o: CFLAGS += -DUSE_ASYNC_GPU
+$(OBJDIR)/frontend/menu.o: CFLAGS += -DUSE_ASYNC_GPU
 USE_RTHREADS := 1
 endif
 ifeq "$(USE_ASYNC_SPU)" "1"
-frontend/libretro.o: CFLAGS += -DUSE_ASYNC_SPU
-frontend/menu.o: CFLAGS += -DUSE_ASYNC_SPU
+$(OBJDIR)/frontend/libretro.o: CFLAGS += -DUSE_ASYNC_SPU
+$(OBJDIR)/frontend/menu.o: CFLAGS += -DUSE_ASYNC_SPU
 USE_RTHREADS := 1
 endif
 
@@ -141,10 +142,10 @@ ifeq "$(DYNAREC)" "lightrec"
 CFLAGS += -Ideps/lightning/include -Ideps/lightrec -Iinclude/lightning -Iinclude/lightrec \
 		  -DLIGHTREC -DLIGHTREC_STATIC
 ifeq ($(LIGHTREC_DEBUG),1)
-deps/lightrec/%.o: CFLAGS += -DLOG_LEVEL=DEBUG_L
-libpcsxcore/lightrec/plugin.o: CFLAGS += -DLIGHTREC_DEBUG=1
-frontend/main.o: CFLAGS += -DLIGHTREC_DEBUG=1
-deps/lightning/%.o: CFLAGS += -DDISASSEMBLER=1 -DBINUTILS_2_38=1 -DBINUTILS_2_29=1 \
+$(OBJDIR)/deps/lightrec/%.o: CFLAGS += -DLOG_LEVEL=DEBUG_L
+$(OBJDIR)/libpcsxcore/lightrec/plugin.o: CFLAGS += -DLIGHTREC_DEBUG=1
+$(OBJDIR)/frontend/main.o: CFLAGS += -DLIGHTREC_DEBUG=1
+$(OBJDIR)/deps/lightning/%.o: CFLAGS += -DDISASSEMBLER=1 -DBINUTILS_2_38=1 -DBINUTILS_2_29=1 \
 	-DHAVE_DISASSEMBLE_INIT_FOR_TARGET=1 -DPACKAGE_VERSION=1
 LDFLAGS += -lopcodes -lbfd
 endif
@@ -186,19 +187,19 @@ OBJS += deps/lightning/lib/jit_disasm.o \
 		deps/lightrec/memmanager.o \
 		deps/lightrec/optimizer.o \
 		deps/lightrec/regcache.o
-deps/lightning/%.o: CFLAGS += -DHAVE_MMAP=P_HAVE_MMAP
-deps/lightning/%: CFLAGS += -Wno-uninitialized
-deps/lightrec/%: CFLAGS += -Wno-uninitialized
-libpcsxcore/lightrec/mem.o: CFLAGS += -D_GNU_SOURCE
+$(OBJDIR)/deps/lightning/%.o: CFLAGS += -DHAVE_MMAP=P_HAVE_MMAP
+$(OBJDIR)/deps/lightning/%: CFLAGS += -Wno-uninitialized
+$(OBJDIR)/deps/lightrec/%: CFLAGS += -Wno-uninitialized
+$(OBJDIR)/libpcsxcore/lightrec/mem.o: CFLAGS += -D_GNU_SOURCE
 ifeq ($(MMAP_WIN32),1)
-deps/lightning/lib/lightning.o: CFLAGS += -Dmprotect=_mprotect # deps/mman
-deps/lightning/lib/jit_print.o: CFLAGS += -w
+$(OBJDIR)/deps/lightning/lib/lightning.o: CFLAGS += -Dmprotect=_mprotect # deps/mman
+$(OBJDIR)/deps/lightning/lib/jit_print.o: CFLAGS += -w
 endif
 else ifeq "$(DYNAREC)" "ari64"
  OBJS += libpcsxcore/new_dynarec/new_dynarec.o
  OBJS += libpcsxcore/new_dynarec/pcsxmem.o
  ifneq ($(DEBUG), 1)
- libpcsxcore/new_dynarec/new_dynarec.o: CFLAGS += -O2 # less bloat
+ $(OBJDIR)/libpcsxcore/new_dynarec/new_dynarec.o: CFLAGS += -O2 # less bloat
  endif
  ifeq "$(ARCH)" "arm"
  OBJS += libpcsxcore/new_dynarec/linkage_arm.o
@@ -208,9 +209,9 @@ else ifeq "$(DYNAREC)" "ari64"
  $(error no dynarec support for architecture $(ARCH))
  endif
  ifeq "$(NDRC_THREAD)" "1"
- libpcsxcore/new_dynarec/new_dynarec.o: CFLAGS += -DNDRC_THREAD
- libpcsxcore/new_dynarec/emu_if.o: CFLAGS += -DNDRC_THREAD
- frontend/libretro.o: CFLAGS += -DNDRC_THREAD
+ $(OBJDIR)/libpcsxcore/new_dynarec/new_dynarec.o: CFLAGS += -DNDRC_THREAD
+ $(OBJDIR)/libpcsxcore/new_dynarec/emu_if.o: CFLAGS += -DNDRC_THREAD
+ $(OBJDIR)/frontend/libretro.o: CFLAGS += -DNDRC_THREAD
  USE_RTHREADS := 1
  endif
 else
@@ -218,11 +219,11 @@ CFLAGS += -DDRC_DISABLE
 endif
 OBJS += libpcsxcore/new_dynarec/emu_if.o
 ifdef DRC_DBG
-libpcsxcore/new_dynarec/emu_if.o: CFLAGS += -D_FILE_OFFSET_BITS=64
+$(OBJDIR)/libpcsxcore/new_dynarec/emu_if.o: CFLAGS += -D_FILE_OFFSET_BITS=64
 CFLAGS += -DDRC_DBG
 endif
 ifeq "$(BASE_ADDR_DYNAMIC)" "1"
-libpcsxcore/new_dynarec/%.o: CFLAGS += -DBASE_ADDR_DYNAMIC=1
+$(OBJDIR)/libpcsxcore/new_dynarec/%.o: CFLAGS += -DBASE_ADDR_DYNAMIC=1
 endif
 
 # spu
@@ -233,65 +234,67 @@ ifeq "$(ARCH)" "arm"
 OBJS += plugins/dfsound/arm_utils.o
 endif
 ifeq "$(HAVE_C64_TOOLS)" "1"
-plugins/dfsound/%.o: CFLAGS += -DC64X_DSP -DWANT_THREAD_CODE
-frontend/menu.o: CFLAGS += -DC64X_DSP
+$(OBJDIR)/plugins/dfsound/%.o: CFLAGS += -DC64X_DSP -DWANT_THREAD_CODE
+$(OBJDIR)/frontend/menu.o: CFLAGS += -DC64X_DSP
 endif
 ifeq "$(USE_ASYNC_SPU)" "1"
-plugins/dfsound/%.o: CFLAGS += -DUSE_ASYNC_SPU
+$(OBJDIR)/plugins/dfsound/%.o: CFLAGS += -DUSE_ASYNC_SPU
 endif
 ifneq ($(findstring oss,$(SOUND_DRIVERS)),)
-plugins/dfsound/out.o: CFLAGS += -DHAVE_OSS
+$(OBJDIR)/plugins/dfsound/out.o: CFLAGS += -DHAVE_OSS
 OBJS += plugins/dfsound/oss.o
 endif
 ifneq ($(findstring alsa,$(SOUND_DRIVERS)),)
-plugins/dfsound/out.o: CFLAGS += -DHAVE_ALSA
+$(OBJDIR)/plugins/dfsound/out.o: CFLAGS += -DHAVE_ALSA
 OBJS += plugins/dfsound/alsa.o
 LDLIBS += -lasound
 endif
 ifneq ($(findstring sdl,$(SOUND_DRIVERS)),)
-plugins/dfsound/out.o: CFLAGS += -DHAVE_SDL
+$(OBJDIR)/plugins/dfsound/out.o: CFLAGS += -DHAVE_SDL
 OBJS += plugins/dfsound/sdl.o
 endif
 ifneq ($(findstring pulseaudio,$(SOUND_DRIVERS)),)
-plugins/dfsound/out.o: CFLAGS += -DHAVE_PULSE
+$(OBJDIR)/plugins/dfsound/out.o: CFLAGS += -DHAVE_PULSE
 OBJS += plugins/dfsound/pulseaudio.o
 endif
 ifneq ($(findstring libretro,$(SOUND_DRIVERS)),)
-plugins/dfsound/out.o: CFLAGS += -DHAVE_LIBRETRO
+$(OBJDIR)/plugins/dfsound/out.o: CFLAGS += -DHAVE_LIBRETRO
 endif
 
 # supported gpu list in menu
 ifeq "$(HAVE_NEON_GPU)" "1"
-frontend/menu.o: CFLAGS += -DGPU_NEON
+$(OBJDIR)/frontend/menu.o: CFLAGS += -DGPU_NEON
 endif
 ifeq "$(HAVE_GLES)" "1"
-frontend/menu.o: CFLAGS += -DHAVE_GLES
+$(OBJDIR)/frontend/menu.o: CFLAGS += -DHAVE_GLES
 endif
 
 # builtin gpu
 OBJS += plugins/gpulib/gpu.o plugins/gpulib/vout_pl.o plugins/gpulib/prim.o
 ifeq "$(USE_ASYNC_GPU)" "1"
 OBJS += plugins/gpulib/gpu_async.o
-plugins/gpulib/%.o: CFLAGS += -DUSE_ASYNC_GPU
+$(OBJDIR)/plugins/gpulib/%.o: CFLAGS += -DUSE_ASYNC_GPU
 endif
 ifeq "$(BUILTIN_GPU)" "neon"
 CFLAGS += -DGPU_NEON
 OBJS += plugins/gpu_neon/psx_gpu_if.o
-plugins/gpu_neon/psx_gpu_if.o: CFLAGS += -DNEON_BUILD -DTEXTURE_CACHE_4BPP -DTEXTURE_CACHE_8BPP
-frontend/menu.o frontend/plugin_lib.o: CFLAGS += -DBUILTIN_GPU_NEON
+$(OBJDIR)/plugins/gpu_neon/psx_gpu_if.o: CFLAGS += -DNEON_BUILD -DTEXTURE_CACHE_4BPP -DTEXTURE_CACHE_8BPP
+$(OBJDIR)/frontend/menu.o $(OBJDIR)/frontend/plugin_lib.o: CFLAGS += -DBUILTIN_GPU_NEON
  ifeq "$(HAVE_NEON_ASM)" "1"
  OBJS += plugins/gpu_neon/psx_gpu/psx_gpu_arm_neon.o
+ else ifneq (,$(filter $(ARCH),aarch64 arm64))
+ OBJS += plugins/gpu_neon/psx_gpu/psx_gpu_arm64_neon.o
  else
  OBJS += plugins/gpu_neon/psx_gpu/psx_gpu_simd.o
- plugins/gpu_neon/psx_gpu_if.o: CFLAGS += -DSIMD_BUILD
- plugins/gpu_neon/psx_gpu/psx_gpu_simd.o: CFLAGS += -DSIMD_BUILD
+ $(OBJDIR)/plugins/gpu_neon/psx_gpu_if.o: CFLAGS += -DSIMD_BUILD
+ $(OBJDIR)/plugins/gpu_neon/psx_gpu/psx_gpu_simd.o: CFLAGS += -DSIMD_BUILD $(CFLAGS_GPU_SIMD)
  endif
 endif
 ifeq "$(BUILTIN_GPU)" "peops"
 CFLAGS += -DGPU_PEOPS
 # note: code is not safe for strict-aliasing? (Castlevania problems)
-plugins/dfxvideo/gpulib_if.o: CFLAGS += -fno-strict-aliasing
-frontend/menu.o frontend/plugin_lib.o: CFLAGS += -DBUILTIN_GPU_PEOPS
+$(OBJDIR)/plugins/dfxvideo/gpulib_if.o: CFLAGS += -fno-strict-aliasing
+$(OBJDIR)/frontend/menu.o $(OBJDIR)/frontend/plugin_lib.o: CFLAGS += -DBUILTIN_GPU_PEOPS
 OBJS += plugins/dfxvideo/gpulib_if.o
 endif
 
@@ -307,12 +310,12 @@ OBJS += plugins/gpu_unai/old/if.o
 else
 CFLAGS += -DGPU_UNAI_NO_OLD
 endif
-plugins/gpu_unai/gpulib_if.o: plugins/gpu_unai/*.h
-plugins/gpu_unai/gpulib_if.o: CFLAGS += -DREARMED -DUSE_GPULIB=1
-frontend/menu.o frontend/plugin_lib.o: CFLAGS += -DBUILTIN_GPU_UNAI
+$(OBJDIR)/plugins/gpu_unai/gpulib_if.o: plugins/gpu_unai/*.h
+$(OBJDIR)/plugins/gpu_unai/gpulib_if.o: CFLAGS += -DREARMED -DUSE_GPULIB=1
+$(OBJDIR)/frontend/menu.o $(OBJDIR)/frontend/plugin_lib.o: CFLAGS += -DBUILTIN_GPU_UNAI
 ifneq ($(DEBUG), 1)
-plugins/gpu_unai/gpulib_if.o \
-plugins/gpu_unai/old/if.o: CFLAGS += -O3
+$(OBJDIR)/plugins/gpu_unai/gpulib_if.o \
+$(OBJDIR)/plugins/gpu_unai/old/if.o: CFLAGS += -O3
 endif
 CC_LINK = $(CXX)
 endif
@@ -337,16 +340,16 @@ OBJS += $(LCHDR)/src/libchdr_codec_zstd.o
 OBJS += $(LCHDR)/src/libchdr_flac.o
 OBJS += $(LCHDR)/src/libchdr_huffman.o
 ifneq ($(USE_MINIZ),1)
-$(LCHDR)/src/%.o: CFLAGS += -DCHDR_SYSTEM_ZLIB
+$(OBJDIR)/$(LCHDR)/src/%.o: CFLAGS += -DCHDR_SYSTEM_ZLIB
 endif
 OBJS += $(LCHDR_LZMA)/src/LzmaDec.o
 ifneq (,$(filter $(ARCH),aarch64 arm64))
 OBJS += $(LCHDR_LZMA)/Asm/arm64/LzmaDecOpt.o
-$(LCHDR_LZMA)/src/%.o: CFLAGS += -DZ7_LZMA_DEC_OPT
+$(OBJDIR)/$(LCHDR_LZMA)/src/%.o: CFLAGS += -DZ7_LZMA_DEC_OPT
 endif
-$(LCHDR)/src/%.o: CFLAGS += -I$(LCHDR_LZMA)/include
+$(OBJDIR)/$(LCHDR)/src/%.o: CFLAGS += -I$(LCHDR_LZMA)/include
 OBJS += $(LCHDR_ZSTD)/zstddeclib.o
-libpcsxcore/cdriso.o: CFLAGS += -Wno-unused-function
+$(OBJDIR)/libpcsxcore/cdriso.o: CFLAGS += -Wno-unused-function
 CFLAGS += -DHAVE_CHD -I$(LCHDR)/include
 endif
 
@@ -355,18 +358,18 @@ ifeq ($(USE_MINIZ),1)
 MINIZ_DIR = deps/libchdr/deps/miniz-3.1.2
 CFLAGS += -I$(MINIZ_DIR) -DUSE_MINIZ
 OBJS += $(MINIZ_DIR)/miniz.o
-$(MINIZ_DIR)/miniz.o: CFLAGS += -DMINIZ_NO_STDIO -DMINIZ_NO_DEFLATE_APIS -DMINIZ_NO_ARCHIVE_APIS
+$(OBJDIR)/$(MINIZ_DIR)/miniz.o: CFLAGS += -DMINIZ_NO_STDIO -DMINIZ_NO_DEFLATE_APIS -DMINIZ_NO_ARCHIVE_APIS
 endif # else we use system zlib
 
 # frontend/gui
 OBJS += frontend/cspace.o
 ifeq "$(HAVE_NEON_ASM)" "1"
 OBJS += frontend/cspace_neon.o
-frontend/cspace.o: CFLAGS += -DHAVE_bgr555_to_rgb565 -DHAVE_bgr888_to_x
+$(OBJDIR)/frontend/cspace.o: CFLAGS += -DHAVE_bgr555_to_rgb565 -DHAVE_bgr888_to_x
 else
 ifeq "$(ARCH)" "arm"
 OBJS += frontend/cspace_arm.o
-frontend/cspace.o: CFLAGS += -DHAVE_bgr555_to_rgb565
+$(OBJDIR)/frontend/cspace.o: CFLAGS += -DHAVE_bgr555_to_rgb565
 endif
 endif
 
@@ -375,8 +378,8 @@ OBJS += frontend/libpicofe/in_sdl.o
 #OBJS += frontend/libpicofe/plat_sdl.o
 OBJS += frontend/libpicofe/plat_dummy.o
 OBJS += frontend/plat_sdl.o
-frontend/plat_sdl.o frontend/libpicofe/plat_sdl.o: CFLAGS += -DSDL_OVERLAY_2X
-frontend/menu.o: CFLAGS += -DSDL_OVERLAY_2X -DMENU_SHOW_VARSCALER=1
+$(OBJDIR)/frontend/plat_sdl.o $(OBJDIR)/frontend/libpicofe/plat_sdl.o: CFLAGS += -DSDL_OVERLAY_2X
+$(OBJDIR)/frontend/menu.o: CFLAGS += -DSDL_OVERLAY_2X -DMENU_SHOW_VARSCALER=1
 ifeq "$(HAVE_EVDEV)" "1"
 OBJS += frontend/libpicofe/linux/in_evdev.o
 endif
@@ -384,10 +387,10 @@ ifeq "$(HAVE_GLES)" "1"
 OBJS += frontend/libpicofe/gl.o frontend/libpicofe/gl_platform.o
 OBJS += frontend/libpicofe/gl_loader.o
 #LDLIBS += $(LDLIBS_GLES) # loaded dynamically now
-frontend/libpicofe/plat_sdl.o: CFLAGS += -DHAVE_GLES $(CFLAGS_GLES)
-frontend/libpicofe/gl_platform.o: CFLAGS += -DHAVE_GLES $(CFLAGS_GLES)
-frontend/libpicofe/gl.o: CFLAGS += -DHAVE_GLES $(CFLAGS_GLES)
-frontend/plat_sdl.o: CFLAGS += -DHAVE_GLES $(CFLAGS_GLES)
+$(OBJDIR)/frontend/libpicofe/plat_sdl.o: CFLAGS += -DHAVE_GLES $(CFLAGS_GLES)
+$(OBJDIR)/frontend/libpicofe/gl_platform.o: CFLAGS += -DHAVE_GLES $(CFLAGS_GLES)
+$(OBJDIR)/frontend/libpicofe/gl.o: CFLAGS += -DHAVE_GLES $(CFLAGS_GLES)
+$(OBJDIR)/frontend/plat_sdl.o: CFLAGS += -DHAVE_GLES $(CFLAGS_GLES)
 endif
 USE_PLUGIN_LIB = 1
 USE_FRONTEND = 1
@@ -397,9 +400,9 @@ OBJS += frontend/libpicofe/pandora/plat.o
 OBJS += frontend/libpicofe/linux/fbdev.o frontend/libpicofe/linux/xenv.o
 OBJS += frontend/libpicofe/linux/in_evdev.o
 OBJS += frontend/plat_pandora.o frontend/plat_omap.o
-frontend/main.o frontend/menu.o: CFLAGS += -include frontend/pandora/ui_feat.h
-frontend/main.o frontend/plugin_lib.o: CFLAGS += -DPANDORA
-frontend/libpicofe/linux/plat.o: CFLAGS += -DPANDORA
+$(OBJDIR)/frontend/main.o $(OBJDIR)/frontend/menu.o: CFLAGS += -include frontend/pandora/ui_feat.h
+$(OBJDIR)/frontend/main.o $(OBJDIR)/frontend/plugin_lib.o: CFLAGS += -DPANDORA
+$(OBJDIR)/frontend/libpicofe/linux/plat.o: CFLAGS += -DPANDORA
 USE_PLUGIN_LIB = 1
 USE_FRONTEND = 1
 CFLAGS += -gdwarf-3
@@ -409,7 +412,7 @@ OBJS += frontend/libpicofe/gp2x/in_gp2x.o frontend/warm/warm.o
 OBJS += frontend/libpicofe/gp2x/soc_pollux.o
 OBJS += frontend/libpicofe/linux/in_evdev.o
 OBJS += frontend/plat_pollux.o frontend/in_tsbutton.o frontend/blit320.o
-frontend/main.o frontend/menu.o: CFLAGS += -include frontend/320240/ui_gp2x.h
+$(OBJDIR)/frontend/main.o $(OBJDIR)/frontend/menu.o: CFLAGS += -include frontend/320240/ui_gp2x.h
 USE_PLUGIN_LIB = 1
 USE_FRONTEND = 1
 endif
@@ -419,7 +422,7 @@ OBJS += frontend/libpicofe/in_sdl.o
 OBJS += frontend/libpicofe/linux/in_evdev.o
 OBJS += frontend/libpicofe/plat_dummy.o
 OBJS += frontend/plat_sdl.o
-frontend/main.o frontend/menu.o: CFLAGS += -include frontend/320240/ui_miyoo.h
+$(OBJDIR)/frontend/main.o $(OBJDIR)/frontend/menu.o: CFLAGS += -include frontend/320240/ui_miyoo.h
 USE_PLUGIN_LIB = 1
 USE_FRONTEND = 1
 endif
@@ -466,7 +469,7 @@ endif # $(PLATFORM) == "libretro"
 ifeq "$(USE_RTHREADS)" "1"
 OBJS += frontend/pcsxr-threads.o
 OBJS += deps/libretro-common/features/features_cpu.o
-frontend/main.o: CFLAGS += -DHAVE_RTHREADS
+$(OBJDIR)/frontend/main.o: CFLAGS += -DHAVE_RTHREADS
 INC_LIBRETRO_COMMON := 1
 endif
 ifeq "$(INC_LIBRETRO_COMMON)" "1"
@@ -477,20 +480,20 @@ ifeq "$(USE_PLUGIN_LIB)" "1"
 OBJS += frontend/plugin_lib.o
 OBJS += frontend/libpicofe/linux/plat.o
 OBJS += frontend/libpicofe/readpng.o frontend/libpicofe/fonts.o
-frontend/libpicofe/linux/plat.o: CFLAGS += -DNO_HOME_DIR
+$(OBJDIR)/frontend/libpicofe/linux/plat.o: CFLAGS += -DNO_HOME_DIR
 ifeq "$(HAVE_NEON_ASM)" "1"
 OBJS += frontend/libpicofe/arm/neon_scale2x.o
 OBJS += frontend/libpicofe/arm/neon_eagle2x.o
-frontend/libpicofe/arm/neon_scale2x.o: CFLAGS += -DDO_BGR_TO_RGB
-frontend/libpicofe/arm/neon_eagle2x.o: CFLAGS += -DDO_BGR_TO_RGB
+$(OBJDIR)/frontend/libpicofe/arm/neon_scale2x.o: CFLAGS += -DDO_BGR_TO_RGB
+$(OBJDIR)/frontend/libpicofe/arm/neon_eagle2x.o: CFLAGS += -DDO_BGR_TO_RGB
 endif
 endif
 ifeq "$(USE_FRONTEND)" "1"
 OBJS += frontend/menu.o
 OBJS += frontend/libpicofe/input.o
-frontend/libpicofe/input.o: CFLAGS += -Wno-array-bounds
+$(OBJDIR)/frontend/libpicofe/input.o: CFLAGS += -Wno-array-bounds
 ifeq "$(HAVE_TSLIB)" "1"
-frontend/%.o: CFLAGS += -DHAVE_TSLIB
+$(OBJDIR)/frontend/%.o: CFLAGS += -DHAVE_TSLIB
 OBJS += frontend/pl_gun_ts.o
 endif
 else
@@ -499,13 +502,15 @@ endif
 
 # misc
 OBJS += frontend/main.o frontend/plugin.o
-frontend/main.o libpcsxcore/misc.o: CFLAGS += -DBUILTIN_GPU=$(BUILTIN_GPU)
+$(OBJDIR)/frontend/main.o $(OBJDIR)/libpcsxcore/misc.o: CFLAGS += -DBUILTIN_GPU=$(BUILTIN_GPU)
 
-frontend/menu.o frontend/main.o: include/revision.h
-frontend/plat_sdl.o frontend/libretro.o: include/revision.h
-libpcsxcore/misc.o: include/revision.h
+$(OBJDIR)/frontend/menu.o $(OBJDIR)/frontend/main.o: include/revision.h
+$(OBJDIR)/frontend/plat_sdl.o $(OBJDIR)/frontend/libretro.o: include/revision.h
+$(OBJDIR)/libpcsxcore/misc.o: include/revision.h
 
 CFLAGS += $(CFLAGS_LAST)
+
+OBJS := $(addprefix $(OBJDIR)/,$(OBJS))
 
 frontend/libpicofe/%.c:
 	@echo "libpicofe module is missing, please run:"
@@ -517,34 +522,50 @@ include/revision.h: FORCE
 	@diff -q $@_ $@ > /dev/null 2>&1 || cp $@_ $@
 	@rm $@_
 
-%.o: %.cpp
+$(OBJDIR)/%.o: %.cpp
+	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(AUTODEPFLAGS) -c $< -o $@
 
-%.o: %.c
+$(OBJDIR)/%.o: %.c
+	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(AUTODEPFLAGS) -c $< -o $@
 
-%.o: %.S
+$(OBJDIR)/%.o: %.S
+	@mkdir -p $(@D)
 	$(CC_AS) $(CPPFLAGS) $(CFLAGS) $(AUTODEPFLAGS) -c $< -o $@
 
 
 target_: $(TARGET)
 
-$(TARGET): $(OBJS)
+# updated (and so forces a relink) only when OBJDIR changes,
+# like when switching to another platform with the same $(TARGET) name
+$(TARGET_STAMP): FORCE
+	@mkdir -p $(@D)
+	@echo "$(OBJDIR)" > $@_
+	@cmp -s $@_ $@ || cp $@_ $@
+	@rm $@_
+
+PARTIAL_OBJ = $(OBJDIR)/$(basename $(notdir $(TARGET)))
+
+$(TARGET): $(OBJS) $(TARGET_STAMP)
 ifeq ($(PARTIAL_LINKING), 1)
-	$(LD) -o $(basename $(TARGET))1.o -r --gc-sections $(addprefix -u ,$(shell cat frontend/libretro-extern)) $(addprefix -u ,$(EXTRA_EXTERN_SYMS)) $^
-	$(OBJCOPY) --keep-global-symbols=frontend/libretro-extern $(addprefix -G ,$(EXTRA_EXTERN_SYMS)) $(basename $(TARGET))1.o $(basename $(TARGET)).o
-	$(AR) rcs $@ $(basename $(TARGET)).o
+	$(LD) -o $(PARTIAL_OBJ)1.o -r --gc-sections $(addprefix -u ,$(shell cat frontend/libretro-extern)) $(addprefix -u ,$(EXTRA_EXTERN_SYMS)) $(OBJS)
+	$(OBJCOPY) --keep-global-symbols=frontend/libretro-extern $(addprefix -G ,$(EXTRA_EXTERN_SYMS)) $(PARTIAL_OBJ)1.o $(PARTIAL_OBJ).o
+	$(RM) $@
+	$(AR) rcs $@ $(PARTIAL_OBJ).o
 else ifeq ($(STATIC_LINKING), 1)
-	$(AR) rcs $@ $^
+	$(RM) $@
+	$(AR) rcs $@ $(OBJS)
 else
-	$(CC_LINK) $(CFLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS) $(EXTRA_LDFLAGS)
+	$(CC_LINK) $(CFLAGS) -o $@ $(OBJS) $(LDFLAGS) $(LDLIBS) $(EXTRA_LDFLAGS)
 endif
 
 clean: $(PLAT_CLEAN) clean_plugins
-	$(RM) $(TARGET) *.o $(OBJS) $(OBJS:.o=.d) $(TARGET).map include/revision.h $(TARGET_NRO)
+	$(RM) -r $(OBJDIR)
+	$(RM) $(TARGET) $(TARGET_STAMP) $(TARGET).map include/revision.h $(EXTRA_TARGETS)
 
 ifeq ($(STATIC_LINKING), 1)
-link_test: frontend/libretro-link-test.o $(TARGET)
+link_test: $(OBJDIR)/frontend/libretro-link-test.o $(TARGET)
 	$(CC_LINK) $(CFLAGS) $^ $(EXTRA_LDFLAGS)
 endif
 

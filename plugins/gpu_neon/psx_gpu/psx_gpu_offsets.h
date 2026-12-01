@@ -36,11 +36,21 @@
 #define psx_gpu_texture_mask_width_offset                 0xfa
 #define psx_gpu_texture_mask_height_offset                0xfb
 #define psx_gpu_reciprocal_table_ptr_offset               0x108
-#define psx_gpu_hacks_active_offset                       0x114
+#define psx_gpu_enhancement_shift_x_offset                0x114
+#define psx_gpu_enhancement_shift_y_offset                0x115
 #define psx_gpu_saved_tmp_offset                          0x190
 #define psx_gpu_blocks_offset                             0x200
 #define psx_gpu_span_uvrg_offset_offset                   0x2200
 #define psx_gpu_span_edge_data_offset                     0x4200
 #define psx_gpu_span_b_offset_offset                      0x5200
+
+#define block_uv_offset                                   0x0
+#define block_r_offset                                    0x10
+#define block_g_offset                                    0x18
+#define block_b_offset                                    0x20
+#define block_draw_mask_bits_offset                       0x28
+#define block_fb_ptr_offset                               0x2c
+#define block_dither_offsets_offset                       0x30
+#define block_struct_size                                 0x40
 
 #endif /* __P_PSX_GPU_OFFSETS_H__ */

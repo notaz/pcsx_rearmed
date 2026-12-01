@@ -32,6 +32,7 @@
 #endif
 #ifdef _3DS
 #include <3ds_utils.h>
+#include "3ds_memprotect.h"
 #endif
 #ifdef HAVE_LIBNX
 #include <switch.h>
