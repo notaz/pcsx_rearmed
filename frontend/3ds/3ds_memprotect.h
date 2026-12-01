@@ -1,15 +1,15 @@
 #ifndef MMAN_H
 #define MMAN_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 #include <stdlib.h>
 #include <stdint.h>
 
 #include <3ds/svc.h>
 #include "3ds_utils.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #define PROT_READ       0b001
 #define PROT_WRITE      0b010
