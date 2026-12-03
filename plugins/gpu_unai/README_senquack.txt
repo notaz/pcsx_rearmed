@@ -27,7 +27,8 @@
 // into one 32-bit word, reducing their accuracy. Only once they were
 // handled in full-accuracy individual words was that problem fixed.
 //
-// NOTE: I also added support for doing divisions using the FPU, either
+// NOTE: (obsolete, see the gpu_neon note below) I also added support for
+//  doing divisions using the FPU, either
 //  with normal division or multiplication-by-reciprocal.
 //  To use float division, GPU_UNAI_USE_FLOATMATH should be defined.
 //  To use float mult-by-reciprocal, GPU_UNAI_USE_FLOAT_DIV_MULTINV
@@ -57,6 +58,38 @@
 //   MIPS platforms, many registers are having to be pushed/popped from stack
 //   on each call, which is strange since MIPS has so many registers.
 // * MIPS MXU/ASM optimized gpuPolySpanFn ?
+
+// 2026: The DrHell-based triangle setup in gpu_raster_polygon.h has been
+// replaced by a port of gpu_neon's (psx_gpu.c, with the simpler
+// psx_gpu_standard.c as a reference for the logic), which matches the
+// real hardware:
+// * Edges are stepped with 32 fractional bits using a 1/height reciprocal
+//   table, anchored at the same vertices as gpu_neon (the leftmost vertex
+//   for the edges from it, otherwise the end closer to it), so the rows
+//   and spans covered are the same as gpu_neon's, which fixes the
+//   remaining gaps/overlaps between polygons.
+// * All attributes (u, v, r, g, b) are evaluated from plane equations
+//   anchored at the leftmost vertex, with x/y gradients of 12 fractional
+//   bits computed from a single reciprocal of the triangle area, instead
+//   of up to ~14 divisions per triangle. The reciprocal is computed like
+//   gpu_neon's asm/simd versions do: double precision division with
+//   GPU_UNAI_USE_FLOATMATH, a 64bit division on 64bit hosts, or a table
+//   estimate + Newton-Raphson + exact correction otherwise (no division
+//   at all, for ARMv5 and the like). All give the same results.
+//   GPU_UNAI_USE_FLOAT_DIV_MULTINV and GPU_UNAI_USE_INT_DIV_MULTINV are
+//   gone, s_invTable is only used by the old renderer now.
+// * The inner span drivers are unchanged and still step u, v in 22.10 and
+//   r, g, b in 8.8, so the output can still deviate from the hardware
+//   along longer spans (the hardware uses 12 fractional bits for the
+//   gradients). The u, v increments are rounded to nearest, the color
+//   increments towards zero (to never overshoot and wrap around).
+// * Non-ARMv6 gcol_t addition carries between the color lanes, so the
+//   Gouraud increment is packed as one signed number there, which makes
+//   the carries of negative increments cancel out (before, they spilled
+//   into the next color component on every pixel).
+// tests/gpu_unai/gpu_unai_bench can be used to benchmark and compare the
+// output against gpu_neon's tests/gpu_neon/psx_gpu_bench (both accept
+// a vram output file argument).
 
 //////////////////////////////////////////////////////////////////////////
 //senquack - Disabled original Unai poly routines left here for reference:

@@ -138,11 +138,16 @@ static u32   GPU_GP1;
 
 /////////////////////////////////////////////////////////////////////////////
 
+#ifndef GPU_UNAI_USE_FLOATMATH
+//  big precision inverse table.
+s32 s_invTable[(1<<TABLE_BITS)];
+#endif
+
 void oldunai_renderer_init(void)
 {
 	GPU_FrameBuffer = (u16 *)gpu.vram;
 
-#if 0 // shared with "new" unai
+#ifndef GPU_UNAI_USE_FLOATMATH
 	// s_invTable
 	for(int i=1;i<=(1<<TABLE_BITS);++i)
 	{

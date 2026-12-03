@@ -34,7 +34,7 @@ vpath %.c $(PSX_GPU) ../../plugins/gpulib
 vpath %.S $(PSX_GPU)
 OBJ += psx_gpu_main.o prim.o
 
-all: psx_gpu psx_gpu_rand
+all: psx_gpu psx_gpu_rand psx_gpu_bench
 
 psx_gpu: $(OBJ)
 	$(CC) -o $@ $(CFLAGS) $^ $(LDFLAGS) $(LDLIBS)
@@ -43,5 +43,9 @@ psx_gpu: $(OBJ)
 psx_gpu_rand: psx_gpu_rand.o $(filter-out psx_gpu_main.o,$(OBJ))
 	$(CC) -o $@ $(CFLAGS) $^ $(LDFLAGS)
 
+# rendering benchmark, see psx_gpu_bench.sh
+psx_gpu_bench: psx_gpu_bench.o $(filter-out psx_gpu_main.o,$(OBJ))
+	$(CC) -o $@ $(CFLAGS) $^ $(LDFLAGS)
+
 clean:
-	$(RM) psx_gpu psx_gpu_rand *.o
+	$(RM) psx_gpu psx_gpu_rand psx_gpu_bench *.o

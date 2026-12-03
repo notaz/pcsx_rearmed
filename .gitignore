@@ -39,3 +39,7 @@ psx_gpu_offsets_update
 /tests/gpu_neon/gpu_dumps_all
 /tests/gpu_neon/psx_gpu
 /tests/gpu_neon/psx_gpu_rand
+/tests/gpu_neon/psx_gpu_bench
+/tests/gpu_unai/gpu_unai_bench
+/tests/gpu_unai/3ds/romfs
+/tests/gpu_unai/3ds/gpu_unai_bench.*

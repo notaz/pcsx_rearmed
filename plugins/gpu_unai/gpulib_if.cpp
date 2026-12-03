@@ -85,20 +85,9 @@ int renderer_init(void)
   //gpu_unai.config.enableAbbeyHack = gpu_unai_config_ext.abe_hack;
   gpu_unai.inn.ilace_mask = gpu_unai.config.ilace_force;
 
-#if defined(GPU_UNAI_USE_INT_DIV_MULTINV) || (!defined(GPU_UNAI_NO_OLD) && !defined(GPU_UNAI_USE_FLOATMATH))
-  // s_invTable
-  for(int i=1;i<=(1<<TABLE_BITS);++i)
-  {
-    double v = 1.0 / double(i);
-#ifdef GPU_TABLE_10_BITS
-    v *= double(0xffffffff>>1);
-#else
-    v *= double(0x80000000);
-#endif
-    s_invTable[i-1]=s32(v);
-  }
-#endif
+  oldunai_renderer_init();
 
+  polyInitTables();
   SetupLightLUT();
   SetupDitheringConstants();
 

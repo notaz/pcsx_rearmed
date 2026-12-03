@@ -36,12 +36,9 @@
 //#define ENABLE_GPU_LOG_SUPPORT    // Enables gpu logger, very slow only for windows debugging
 //#define ENABLE_GPU_ARMV7			// Enables ARMv7 optimized assembly
 
-//Poly routine options (default is integer math and accurate division)
-//#define GPU_UNAI_USE_FLOATMATH         // Use float math in poly routines
-//#define GPU_UNAI_USE_FLOAT_DIV_MULTINV // If GPU_UNAI_USE_FLOATMATH is defined,
-                                         //  use multiply-by-inverse for division
-//#define GPU_UNAI_USE_INT_DIV_MULTINV   // If GPU_UNAI_USE_FLOATMATH is *not*
-                                         //  defined, use old inaccurate division
+//Poly routine options (default is integer math)
+//#define GPU_UNAI_USE_FLOATMATH         // Use a double precision division for
+                                         //  the triangle area reciprocal
 
 
 #define GPU_INLINE static inline __attribute__((always_inline))

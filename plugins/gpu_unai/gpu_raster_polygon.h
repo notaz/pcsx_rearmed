@@ -102,122 +102,318 @@ static void polyInitVertexBuffer(PolyVertex *vbuf, const PtrUnion packet, PolyTy
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-//  Helper functions to determine which vertex in a 2 or 3 vertex array
-//   has the highest/lowest X/Y coordinate.
-//   Note: the comparison logic is such that, given a set of vertices with
-//    identical values for a given coordinate, a different index will be
-//    returned from vertIdxOfLeast..() than a call to vertIdxOfHighest..().
-//    This ensures that, during the vertex-ordering phase of rasterization,
-//    all three vertices remain unique.
+// Triangle setup, ported from gpu_neon (psx_gpu.c and the simd/asm
+// compute_all_gradients(), see also psx_gpu_standard.c for a simpler
+// version of the same logic), which matches the hardware:
+// - attributes (u, v, r, g, b) are evaluated from plane equations anchored at
+//   the leftmost vertex, with x/y gradients computed with 12 fractional bits
+//   from a single reciprocal of the triangle area,
+// - edges are stepped with 32 fractional bits using a 1/height table,
+//   anchored at the vertices gpu_neon uses, so that the rounding is the same.
+// The inner drivers still step u, v with 10 and r, g, b with 8 fractional
+// bits (instead of 12), so the results can deviate a bit along longer spans.
 ///////////////////////////////////////////////////////////////////////////////
 
-template<typename T>
-static inline int vertIdxOfLeastXCoord2(const T *Tptr)
+// (1 << 51) / height reciprocals, normalized, in the format of
+// gpu_neon's reciprocal_table: (reciprocal << 10) | shift
+static u32 poly_edge_recip[CHKMAX_Y];
+
+static void polyInitTables(void)
 {
-	return (Tptr[0].x <= Tptr[1].x) ? 0 : 1;
+	for (u32 h = 1; h < CHKMAX_Y; h++) {
+		u32 s = __builtin_clz(h);
+		u32 hn = h << s;
+		u32 r = (u32)(((1ull << 51) + (hn - 1)) / hn);
+		poly_edge_recip[h] = (r << 10) | (s - 19);
+	}
 }
 
-template<typename T>
-static inline int vertIdxOfLeastXCoord3(const T *Tptr)
+// Reciprocal of the (doubled) triangle area, the only division per triangle.
+// Same result as gpu_neon's asm/simd versions use (except for very rare
+// rounding differences of the double precision division):
+//  floor(((1 << 62) + (an & ~0x3ff)) / an), an = area << clz(area)
+GPU_INLINE u32 polyAreaRecip(u32 area, u32 &shift)
 {
-	int least_of_v0_v1 = vertIdxOfLeastXCoord2(Tptr);
-	return (Tptr[least_of_v0_v1].x <= Tptr[2].x) ? least_of_v0_v1 : 2;
+	u32 s = __builtin_clz(area);
+	u32 an = area << s;
+	shift = s;
+#if defined(GPU_UNAI_USE_FLOATMATH)
+	return (u32)(((double)(1ull << 62) + (double)(an & ~0x3ffu)) / (double)an);
+#elif defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ >= 8
+	return (u32)(((1ull << 62) + (an & ~0x3ffu)) / an);
+#else
+	// No fast 64bit division, so refine an estimate from the edge table
+	// (~8 bits) with 2 Newton-Raphson iterations, then make it exact.
+	u32 r = (poly_edge_recip[an >> 23] >> 10) << 11;
+	s64 e;
+	e = (s64)((1ull << 62) - (u64)an * r);
+	r += (s32)(((s64)r * (s32)(e >> 23)) >> 39);
+	e = (s64)((1ull << 62) - (u64)an * r);
+	r += (s32)(((s64)r * (s32)(e >> 16)) >> 46);
+	e = (s64)((1ull << 62) - (u64)an * r);
+	while (e < 0)        { r--; e += an; }
+	while (e >= (s64)an) { r++; e -= an; }
+	// + 1 if e + (an & ~0x3ff) >= an, without overflowing
+	return r + ((u32)e >= (an & 0x3ffu));
+#endif
 }
 
-template<typename T>
-static inline int vertIdxOfLeastYCoord2(const T *Tptr)
+// gradient in 16.16 (with 12 fractional bits like gpu_neon) from the
+// "gradient area" g, area_sign is the sign of the area with the same
+// vertex order
+GPU_INLINE s32 polyGradient(s32 g, s32 area_sign, u32 recip, u32 shift)
 {
-	return (Tptr[0].y <= Tptr[1].y) ? 0 : 1;
+	u32 m = (u32)(((u64)((u32)abs(g) << 13) * recip) >> 32) >> (31 - shift);
+	m <<= 4;
+	return ((g ^ area_sign) < 0) ? -(s32)m : (s32)m;
 }
 
-template<typename T>
-static inline int vertIdxOfLeastYCoord3(const T *Tptr)
+// 16.16 increment to fewer fractional bits for the inner drivers.
+// Colors are rounded towards zero, so that they never overshoot what the
+// hardware would interpolate to (could wrap around near 0/255), u, v are
+// rounded to nearest (they wrap anyway), which deviates less.
+GPU_INLINE s32 polyIncShiftTz(s32 v, int bits)
 {
-	int least_of_v0_v1 = vertIdxOfLeastYCoord2(Tptr);
-	return (Tptr[least_of_v0_v1].y <= Tptr[2].y) ? least_of_v0_v1 : 2;
+	return v < 0 ? -(-v >> bits) : v >> bits;
 }
 
-template<typename T>
-static inline int vertIdxOfHighestXCoord2(const T *Tptr)
+GPU_INLINE s32 polyIncShiftRn(s32 v, int bits)
 {
-	return (Tptr[1].x >= Tptr[0].x) ? 1 : 0;
+	return (v + (1 << (bits - 1))) >> bits;
 }
 
-template<typename T>
-static inline int vertIdxOfHighestXCoord3(const T *Tptr)
+// Packed 8.8 Gouraud increment. Except for the ARMv6 version (adds each
+// lane separately), gcol_t addition carries between the lanes, so pack
+// the increments as one signed number then, which makes the carries of
+// negative increments cancel out instead of spilling into the next color.
+GPU_INLINE gcol_t polyGouraudInc(s32 dr, s32 dg, s32 db)
 {
-	int highest_of_v0_v1 = vertIdxOfHighestXCoord2(Tptr);
-	return (Tptr[2].x >= Tptr[highest_of_v0_v1].x) ? 2 : highest_of_v0_v1;
+	gcol_t inc;
+#if defined(HAVE_ARMV6)
+	inc = (gcol_t){{ (u16)dr, (u16)dg, (u16)db, 0 }};
+#elif defined(__SIZEOF_SIZE_T__) && __SIZEOF_SIZE_T__ == 4
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	inc.raw32[0] = ((u32)dr << 16) + (u32)dg;
+	inc.raw32[1] = (u32)db << 16;
+#else
+	inc.raw32[0] = (u32)dr + ((u32)dg << 16);
+	inc.raw32[1] = (u32)db;
+#endif
+#else
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	inc.raw = ((u64)(s64)dr << 48) + ((u64)(s64)dg << 32) + ((u64)(s64)db << 16);
+#else
+	inc.raw = (u64)(s64)dr + ((u64)(s64)dg << 16) + ((u64)(s64)db << 32);
+#endif
+#endif
+	return inc;
 }
 
-template<typename T>
-static inline int vertIdxOfHighestYCoord2(const T *Tptr)
+GPU_INLINE s32 polyAttr(const PolyVertex *v, int i)
 {
-	return (Tptr[1].y >= Tptr[0].y) ? 1 : 0;
+	switch (i) {
+	case 0:  return v->tex.u;
+	case 1:  return v->tex.v;
+	case 2:  return v->col.r;
+	case 3:  return v->col.g;
+	default: return v->col.b;
+	}
 }
 
-template<typename T>
-static inline int vertIdxOfHighestYCoord3(const T *Tptr)
+struct PolyVtx { s32 x, y; };
+
+// x of an edge with 32 fractional bits, rounded up like in gpu_neon
+struct PolyEdge { s64 x, dx; };
+
+// The edge from p to q, anchored at p: x(y) = x0 + |y - p.y| * dx.
+// Sets it up for the top-down row y.
+GPU_INLINE void polyEdgeInit(PolyEdge &e, const PolyVtx &p, const PolyVtx &q, s32 y)
 {
-	int highest_of_v0_v1 = vertIdxOfHighestYCoord2(Tptr);
-	return (Tptr[2].y >= Tptr[highest_of_v0_v1].y) ? 2 : highest_of_v0_v1;
+	s32 h = q.y - p.y, dist = y - p.y;
+	if (h < 0) { h = -h; dist = -dist; }
+	u32 rt = poly_edge_recip[h];
+	s32 r = rt >> 10, sh = rt & 0x1f;
+	s32 d = (q.x - p.x) * r;
+	e.x = ((s64)((h - 1) + p.x * h) * r + (s64)d * dist) << sh;
+	e.dx = (s64)(q.y > p.y ? d : -d) << sh;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-// polyUseTriangle()
-//  Determines if the specified triangle should be rendered. If so, it
-//  fills the given array of vertex pointers, vert_ptrs, in order of
-//  increasing Y coordinate values, as required by rasterization algorithm.
-//  Parameter 'tri_num' is 0 for first triangle (idx 0,1,2 of vbuf[]),
-//   or 1 for second triangle of a quad (idx 1,2,3 of vbuf[]).
-//  Returns true if triangle should be rendered, false if not.
+// polyDrawTriangle()
+//  Draws the triangle tri[0..2], interpolating the attributes of TYPE.
 ///////////////////////////////////////////////////////////////////////////////
-static bool polyUseTriangle(const PolyVertex *vbuf, int tri_num, const PolyVertex **vert_ptrs, s32 &x_off, s32 &y_off)
+template<int TYPE>
+static void polyDrawTriangle(const PolyVertex *tri, const PP gpuPolySpanDriver)
 {
-	// Using verts 0,1,2 or is this the 2nd pass of a quad (verts 1,2,3)?
-	const PolyVertex *tri_ptr = &vbuf[(tri_num == 0) ? 0 : 1];
+	const int texturing = TYPE & POLYATTR_TEXTURE;
+	const int gouraud   = TYPE & POLYATTR_GOURAUD;
+	const int a_first = texturing ? 0 : 2;
+	const int a_end   = gouraud ? 5 : 2;
+	const PolyVertex *a = &tri[0], *b = &tri[1], *c = &tri[2], *t;
 
-	// Get indices of highest/lowest X,Y coords within triangle
-	int idx_lowest_x  = vertIdxOfLeastXCoord3(tri_ptr);
-	int idx_highest_x = vertIdxOfHighestXCoord3(tri_ptr);
-	int idx_lowest_y  = vertIdxOfLeastYCoord3(tri_ptr);
-	int idx_highest_y = vertIdxOfHighestYCoord3(tri_ptr);
+	s32 area0 = (b->x - a->x) * (c->y - b->y) - (c->x - b->x) * (b->y - a->y);
+	if (area0 == 0)
+		return;
 
-	// Maximum absolute distance between any two X coordinates is 1023,
-	//  and for Y coordinates is 511 (PS1 hardware limitation)
-	int lowest_x  = tri_ptr[idx_lowest_x].x;
-	int highest_x = tri_ptr[idx_highest_x].x;
-	int lowest_y  = tri_ptr[idx_lowest_y].y;
-	int highest_y = tri_ptr[idx_highest_y].y;
-	if ((highest_x - lowest_x) >= CHKMAX_X ||
-	    (highest_y - lowest_y) >= CHKMAX_Y)
-		return false;
+	// same sort as gpu_neon to get the same base vertex 'a' on x ties,
+	// area tracks the area sign of the current a, b, c order
+	s32 area = area0;
+	#define POLY_VSWAP(p_, q_) { t = p_; p_ = q_; q_ = t; area = -area; }
+	if (b->y < a->y)
+		POLY_VSWAP(a, b);
+	if (c->y < b->y) {
+		POLY_VSWAP(b, c);
+		if (b->y < a->y)
+			POLY_VSWAP(a, b);
+	}
+	s32 y_top = a->y, y_bottom = c->y;
+	if (y_bottom - y_top >= CHKMAX_Y)
+		return;
+	if (area0 < 0)
+		POLY_VSWAP(a, c);
+	if (b->x < a->x)
+		POLY_VSWAP(a, b);
+	if (c->x < b->x) {
+		POLY_VSWAP(b, c);
+		if (b->x < a->x)
+			POLY_VSWAP(a, b);
+	}
+	#undef POLY_VSWAP
+	if (c->x - a->x >= CHKMAX_X)
+		return;
 
-	// Determine offsets
-	x_off = gpu_unai.DrawingOffset[0];
-	y_off = gpu_unai.DrawingOffset[1];
-	x_off = GPU_EXPANDSIGN(lowest_x + x_off) - lowest_x;
-	y_off = GPU_EXPANDSIGN(lowest_y + y_off) - lowest_y;
+	s32 x_off = GPU_EXPANDSIGN(a->x + gpu_unai.DrawingOffset[0]) - a->x;
+	s32 y_off = GPU_EXPANDSIGN(y_top + gpu_unai.DrawingOffset[1]) - y_top;
 
-	// Determine if triangle is completely outside clipping range
 	s32 xmin, xmax, ymin, ymax;
 	xmin = gpu_unai.DrawingArea[0];  xmax = gpu_unai.DrawingArea[2];
 	ymin = gpu_unai.DrawingArea[1];  ymax = gpu_unai.DrawingArea[3];
-	int clipped_lowest_x  = Max2(xmin, lowest_x + x_off);
-	int clipped_lowest_y  = Max2(ymin, lowest_y + y_off);
-	int clipped_highest_x = Min2(xmax, highest_x + x_off);
-	int clipped_highest_y = Min2(ymax, highest_y + y_off);
-	if (clipped_lowest_x >= clipped_highest_x ||
-	    clipped_lowest_y >= clipped_highest_y)
-		return false;
+	if (a->x + x_off >= xmax || c->x + x_off <= xmin ||
+	    y_top + y_off >= ymax || y_bottom + y_off <= ymin)
+		return;
 
-	// Order vertex ptrs by increasing y value (draw routines need this).
-	// The middle index is deduced by a binary math trick that depends
-	//  on index range always being between 0..2
-	vert_ptrs[0] = tri_ptr + idx_lowest_y;
-	vert_ptrs[1] = tri_ptr + ((idx_lowest_y + idx_highest_y) ^ 3);
-	vert_ptrs[2] = tri_ptr + idx_highest_y;
-	return true;
+	PolyVtx va = { a->x + x_off, a->y + y_off };
+	PolyVtx vp = { b->x + x_off, b->y + y_off };
+	PolyVtx vq = { c->x + x_off, c->y + y_off };
+	if (vq.y < vp.y) { PolyVtx tmp = vp; vp = vq; vq = tmp; }
+
+	// Rows [y_s, y_e) use the long edge, rows < ys the short edge s0 and
+	// rows >= ys the short edge s1. Anchors as in gpu_neon (see
+	// psx_gpu_standard.c render_spans_*): edges from 'a' at 'a', the other
+	// edge at its end closer to 'a', or the bottom one if 'a' is in between.
+	const PolyVtx *l0, *l1, *s0p, *s0q, *s1p, *s1q, *m;
+	s32 ys;
+	if (va.y <= vp.y) {         // 'a' at the top
+		l0 = &va; l1 = &vq; m = &vp;
+		s0p = &va; s0q = &vp;
+		s1p = &vp; s1q = &vq;
+		ys = (vp.y == va.y) ? va.y : vp.y + 1;
+	} else if (va.y >= vq.y) {  // 'a' at the bottom
+		l0 = &va; l1 = &vp; m = &vq;
+		s0p = &vq; s0q = &vp;
+		s1p = &va; s1q = &vq;
+		ys = vq.y;
+	} else {                    // 'a' in the middle
+		l0 = &vq; l1 = &vp; m = &va;
+		s0p = &va; s0q = &vp;
+		s1p = &va; s1q = &vq;
+		ys = va.y;
+	}
+	s32 y = Max2(vp.y < va.y ? vp.y : va.y, ymin);
+	s32 y_end = Min2(vq.y > va.y ? vq.y : va.y, ymax);
+	if (y >= y_end)
+		return;
+
+	// is 'm', the vertex not on the long edge, to the left of it?
+	bool shorts_left = (l1->x - l0->x) * (m->y - l0->y) -
+	                   (m->x - l0->x) * (l1->y - l0->y) > 0;
+	// keep the expression independent of the long edge direction
+	if (l1->y < l0->y)
+		shorts_left = !shorts_left;
+
+	PolyEdge el, es;
+	polyEdgeInit(el, *l0, *l1, y);
+
+	// attribute planes: value(x, y) = base + x * dx + (y - a.y) * dy,
+	// g_row[] is the value at (0, y) during the row loop
+	s32 g_dx[5], g_dy[5];
+	u32 g_row[5];
+	if (texturing || gouraud) {
+		u32 shift, recip = polyAreaRecip(abs(area), shift);
+		s32 x10 = b->x - a->x, x21 = c->x - b->x;
+		s32 y10 = b->y - a->y, y21 = c->y - b->y;
+		for (int i = a_first; i < a_end; i++) {
+			s32 f0 = polyAttr(a, i), f1 = polyAttr(b, i), f2 = polyAttr(c, i);
+			s32 f10 = f1 - f0, f21 = f2 - f1;
+			g_dx[i] = polyGradient(f10 * y21 - f21 * y10, area, recip, shift);
+			g_dy[i] = polyGradient(x10 * f21 - x21 * f10, area, recip, shift);
+			g_row[i] = ((u32)f0 << 16) + 0x8000 - (u32)va.x * (u32)g_dx[i]
+			         + (u32)(y - va.y) * (u32)g_dy[i];
+		}
+	}
+	if (texturing) {
+		gpu_unai.inn.u_inc = polyIncShiftRn(g_dx[0], 6);
+		gpu_unai.inn.v_inc = polyIncShiftRn(g_dx[1], 6);
+	}
+	if (gouraud) {
+		gpu_unai.inn.gInc = polyGouraudInc(polyIncShiftTz(g_dx[2], 8),
+			polyIncShiftTz(g_dx[3], 8), polyIncShiftTz(g_dx[4], 8));
+	}
+
+	le16_t* PixelBase = &gpu_unai.vram[FRAME_OFFSET(0, y)];
+	int li=gpu_unai.inn.ilace_mask;
+	int pi=(ProgressiveInterlaceEnabled()?(gpu_unai.inn.ilace_mask+1):0);
+	int pif=(ProgressiveInterlaceEnabled()?(gpu_unai.prog_ilace_flag?(gpu_unai.inn.ilace_mask+1):0):1);
+
+	for (int seg = 0; seg < 2; seg++)
+	{
+		s32 ye = seg ? y_end : Min2(ys, y_end);
+		if (y >= ye)
+			continue;
+		if (seg == 0)
+			polyEdgeInit(es, *s0p, *s0q, y);
+		else
+			polyEdgeInit(es, *s1p, *s1q, y);
+		// edges in locals, so that they can stay in registers
+		s64 lx  = shorts_left ? es.x  : el.x,  rx  = shorts_left ? el.x  : es.x;
+		s64 ldx = shorts_left ? es.dx : el.dx, rdx = shorts_left ? el.dx : es.dx;
+
+		for (; y < ye; y++, PixelBase += FRAME_WIDTH, lx += ldx, rx += rdx)
+		{
+			if ((y&li) || (y&pi)==pif)
+				goto next_row;
+			{
+				s32 xa = (s32)(lx >> 32), xb = (s32)(rx >> 32);
+				if (xa < xmin) xa = xmin;
+				if (xb > xmax) xb = xmax;
+				if (xb <= xa)
+					goto next_row;
+
+				if (texturing) {
+					gpu_unai.inn.u = (g_row[0] + (u32)xa * (u32)g_dx[0]) >> 6;
+					gpu_unai.inn.v = (g_row[1] + (u32)xa * (u32)g_dx[1]) >> 6;
+				}
+				if (gouraud) {
+					gpu_unai.inn.gCol = (gcol_t){{
+						(u16)((g_row[2] + (u32)xa * (u32)g_dx[2]) >> 8),
+						(u16)((g_row[3] + (u32)xa * (u32)g_dx[3]) >> 8),
+						(u16)((g_row[4] + (u32)xa * (u32)g_dx[4]) >> 8),
+						0
+					}};
+				}
+				gpuPolySpanDriver(gpu_unai, PixelBase + xa, xb - xa, y);
+			}
+next_row:
+			for (int i = a_first; i < a_end; i++)
+				g_row[i] += g_dy[i];
+		}
+
+		// only the long edge continues into the next segment
+		if (shorts_left)
+			el.x = rx;
+		else
+			el.x = lx;
+	}
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -236,145 +432,9 @@ void gpuDrawPolyF(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 	PolyVertex vbuf[4];
 	polyInitVertexBuffer(vbuf, packet, ptype, is_quad);
 
-	int total_passes = is_quad ? 2 : 1;
-	int cur_pass = 0;
-	do
-	{
-		const PolyVertex* vptrs[3];
-		s32 x_off, y_off;
-		if (!polyUseTriangle(vbuf, cur_pass, vptrs, x_off, y_off))
-			continue;
-
-		s32 xa, xb, ya, yb;
-		s32 x3, dx3, x4, dx4, dx;
-		s32 x0, x1, x2, y0, y1, y2;
-
-		x0 = vptrs[0]->x + x_off;  y0 = vptrs[0]->y + y_off;
-		x1 = vptrs[1]->x + x_off;  y1 = vptrs[1]->y + y_off;
-		x2 = vptrs[2]->x + x_off;  y2 = vptrs[2]->y + y_off;
-
-		ya = y2 - y0;
-		yb = y2 - y1;
-		dx = (x2 - x1) * ya - (x2 - x0) * yb;
-
-		for (int loop0 = 2; loop0; loop0--) {
-			if (loop0 == 2) {
-				ya = y0;  yb = y1;
-				x3 = x4 = i2x(x0);
-				if (dx < 0) {
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx3 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) * FloatInv(y2 - y0)) : 0;
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) * FloatInv(y1 - y0)) : 0;
-#else
-					dx3 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) / (float)(y2 - y0)) : 0;
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) / (float)(y1 - y0)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx3 = ((y2 - y0) != 0) ? xLoDivx((x2 - x0), (y2 - y0)) : 0;
-					dx4 = ((y1 - y0) != 0) ? xLoDivx((x1 - x0), (y1 - y0)) : 0;
-#else
-					dx3 = ((y2 - y0) != 0) ? GPU_FAST_DIV((x2 - x0) << FIXED_BITS, (y2 - y0)) : 0;
-					dx4 = ((y1 - y0) != 0) ? GPU_FAST_DIV((x1 - x0) << FIXED_BITS, (y1 - y0)) : 0;
-#endif
-#endif
-				} else {
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx3 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) * FloatInv(y1 - y0)) : 0;
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) * FloatInv(y2 - y0)) : 0;
-#else
-					dx3 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) / (float)(y1 - y0)) : 0;
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) / (float)(y2 - y0)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx3 = ((y1 - y0) != 0) ? xLoDivx((x1 - x0), (y1 - y0)) : 0;
-					dx4 = ((y2 - y0) != 0) ? xLoDivx((x2 - x0), (y2 - y0)) : 0;
-#else
-					dx3 = ((y1 - y0) != 0) ? GPU_FAST_DIV((x1 - x0) << FIXED_BITS, (y1 - y0)) : 0;
-					dx4 = ((y2 - y0) != 0) ? GPU_FAST_DIV((x2 - x0) << FIXED_BITS, (y2 - y0)) : 0;
-#endif
-#endif
-				}
-			} else {
-				//senquack - break out of final loop if nothing to be drawn (1st loop
-				//           must always be taken to setup dx3/dx4)
-				if (y1 == y2) break;
-
-				ya = y1;  yb = y2;
-
-				if (dx < 0) {
-					x3 = i2x(x0) + (dx3 * (y1 - y0));
-					x4 = i2x(x1);
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) * FloatInv(y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) / (float)(y2 - y1)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? xLoDivx ((x2 - x1), (y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? GPU_FAST_DIV((x2 - x1) << FIXED_BITS, (y2 - y1)) : 0;
-#endif
-#endif
-				} else {
-					x3 = i2x(x1);
-					x4 = i2x(x0) + (dx4 * (y1 - y0));
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx3 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) * FloatInv(y2 - y1)) : 0;
-#else
-					dx3 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) / (float)(y2 - y1)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx3 = ((y2 - y1) != 0) ? xLoDivx ((x2 - x1), (y2 - y1)) : 0;
-#else
-					dx3 = ((y2 - y1) != 0) ? GPU_FAST_DIV((x2 - x1) << FIXED_BITS, (y2 - y1)) : 0;
-#endif
-#endif
-				}
-			}
-
-			s32 xmin, xmax, ymin, ymax;
-			xmin = gpu_unai.DrawingArea[0];  xmax = gpu_unai.DrawingArea[2];
-			ymin = gpu_unai.DrawingArea[1];  ymax = gpu_unai.DrawingArea[3];
-
-			if ((ymin - ya) > 0) {
-				x3 += (dx3 * (ymin - ya));
-				x4 += (dx4 * (ymin - ya));
-				ya = ymin;
-			}
-
-			if (yb > ymax) yb = ymax;
-
-			int loop1 = yb - ya;
-			if (loop1 <= 0)
-				continue;
-
-			le16_t* PixelBase = &gpu_unai.vram[FRAME_OFFSET(0, ya)];
-			int li=gpu_unai.inn.ilace_mask;
-			int pi=(ProgressiveInterlaceEnabled()?(gpu_unai.inn.ilace_mask+1):0);
-			int pif=(ProgressiveInterlaceEnabled()?(gpu_unai.prog_ilace_flag?(gpu_unai.inn.ilace_mask+1):0):1);
-
-			for (; loop1; --loop1, ya++, PixelBase += FRAME_WIDTH,
-					x3 += dx3, x4 += dx4 )
-			{
-				if (ya&li) continue;
-				if ((ya&pi)==pif) continue;
-
-				xa = FixedCeilToInt(x3);  xb = FixedCeilToInt(x4);
-				if ((xmin - xa) > 0) xa = xmin;
-				if (xb > xmax) xb = xmax;
-				if ((xb - xa) > 0)
-					gpuPolySpanDriver(gpu_unai, PixelBase + xa, (xb - xa), ya);
-			}
-		}
-	} while (++cur_pass < total_passes);
+	polyDrawTriangle<POLYTYPE_F>(&vbuf[0], gpuPolySpanDriver);
+	if (is_quad)
+		polyDrawTriangle<POLYTYPE_F>(&vbuf[1], gpuPolySpanDriver);
 }
 
 /*----------------------------------------------------------------------
@@ -391,321 +451,9 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 	PolyVertex vbuf[4];
 	polyInitVertexBuffer(vbuf, packet, ptype, is_quad);
 
-	int total_passes = is_quad ? 2 : 1;
-	int cur_pass = 0;
-	do
-	{
-		const PolyVertex* vptrs[3];
-		s32 x_off, y_off;
-		if (!polyUseTriangle(vbuf, cur_pass, vptrs, x_off, y_off))
-			continue;
-
-		s32 xa, xb, ya, yb;
-		s32 x3, dx3, x4, dx4, dx;
-		s32 u3, du3, v3, dv3;
-		s32 x0, x1, x2, y0, y1, y2;
-		s32 u0, u1, u2, v0, v1, v2;
-		s32 du4, dv4;
-
-		x0 = vptrs[0]->x + x_off; y0 = vptrs[0]->y + y_off;
-		u0 = vptrs[0]->tex.u;     v0 = vptrs[0]->tex.v;
-		x1 = vptrs[1]->x + x_off; y1 = vptrs[1]->y + y_off;
-		u1 = vptrs[1]->tex.u;     v1 = vptrs[1]->tex.v;
-		x2 = vptrs[2]->x + x_off; y2 = vptrs[2]->y + y_off;
-		u2 = vptrs[2]->tex.u;     v2 = vptrs[2]->tex.v;
-
-		ya = y2 - y0;
-		yb = y2 - y1;
-		dx4 = (x2 - x1) * ya - (x2 - x0) * yb;
-		du4 = (u2 - u1) * ya - (u2 - u0) * yb;
-		dv4 = (v2 - v1) * ya - (v2 - v0) * yb;
-		dx = dx4;
-		if (dx4 < 0) {
-			dx4 = -dx4;
-			du4 = -du4;
-			dv4 = -dv4;
-		}
-
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-		if (dx4 != 0) {
-			float finv = FloatInv(dx4);
-			du4 = (fixed)((du4 << FIXED_BITS) * finv);
-			dv4 = (fixed)((dv4 << FIXED_BITS) * finv);
-		} else {
-			du4 = dv4 = 0;
-		}
-#else
-		if (dx4 != 0) {
-			float fdiv = dx4;
-			du4 = (fixed)((du4 << FIXED_BITS) / fdiv);
-			dv4 = (fixed)((dv4 << FIXED_BITS) / fdiv);
-		} else {
-			du4 = dv4 = 0;
-		}
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-		if (dx4 != 0) {
-			int iF, iS;
-			xInv(dx4, iF, iS);
-			du4 = xInvMulx(du4, iF, iS);
-			dv4 = xInvMulx(dv4, iF, iS);
-		} else {
-			du4 = dv4 = 0;
-		}
-#else
-		if (dx4 != 0) {
-			du4 = GPU_FAST_DIV(du4 << FIXED_BITS, dx4);
-			dv4 = GPU_FAST_DIV(dv4 << FIXED_BITS, dx4);
-		} else {
-			du4 = dv4 = 0;
-		}
-#endif
-#endif
-		// Set u,v increments for inner driver
-		gpu_unai.inn.u_inc = du4;
-		gpu_unai.inn.v_inc = dv4;
-
-		//senquack - TODO: why is it always going through 2 iterations when sometimes one would suffice here?
-		//			 (SAME ISSUE ELSEWHERE)
-		for (s32 loop0 = 2; loop0; loop0--) {
-			if (loop0 == 2) {
-				ya = y0;  yb = y1;
-				x3 = x4 = i2x(x0);
-				u3 = i2x(u0);  v3 = i2x(v0);
-				if (dx < 0) {
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					if ((y2 - y0) != 0) {
-						float finv = FloatInv(y2 - y0);
-						dx3 = (fixed)(((x2 - x0) << FIXED_BITS) * finv);
-						du3 = (fixed)(((u2 - u0) << FIXED_BITS) * finv);
-						dv3 = (fixed)(((v2 - v0) << FIXED_BITS) * finv);
-					} else {
-						dx3 = du3 = dv3 = 0;
-					}
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) * FloatInv(y1 - y0)) : 0;
-#else
-					if ((y2 - y0) != 0) {
-						float fdiv = y2 - y0;
-						dx3 = (fixed)(((x2 - x0) << FIXED_BITS) / fdiv);
-						du3 = (fixed)(((u2 - u0) << FIXED_BITS) / fdiv);
-						dv3 = (fixed)(((v2 - v0) << FIXED_BITS) / fdiv);
-					} else {
-						dx3 = du3 = dv3 = 0;
-					}
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) / (float)(y1 - y0)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					if ((y2 - y0) != 0) {
-						int iF, iS;
-						xInv((y2 - y0), iF, iS);
-						dx3 = xInvMulx((x2 - x0), iF, iS);
-						du3 = xInvMulx((u2 - u0), iF, iS);
-						dv3 = xInvMulx((v2 - v0), iF, iS);
-					} else {
-						dx3 = du3 = dv3 = 0;
-					}
-					dx4 = ((y1 - y0) != 0) ? xLoDivx((x1 - x0), (y1 - y0)) : 0;
-#else
-					if ((y2 - y0) != 0) {
-						dx3 = GPU_FAST_DIV((x2 - x0) << FIXED_BITS, (y2 - y0));
-						du3 = GPU_FAST_DIV((u2 - u0) << FIXED_BITS, (y2 - y0));
-						dv3 = GPU_FAST_DIV((v2 - v0) << FIXED_BITS, (y2 - y0));
-					} else {
-						dx3 = du3 = dv3 = 0;
-					}
-					dx4 = ((y1 - y0) != 0) ? GPU_FAST_DIV((x1 - x0) << FIXED_BITS, (y1 - y0)) : 0;
-#endif
-#endif
-				} else {
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					if ((y1 - y0) != 0) {
-						float finv = FloatInv(y1 - y0);
-						dx3 = (fixed)(((x1 - x0) << FIXED_BITS) * finv);
-						du3 = (fixed)(((u1 - u0) << FIXED_BITS) * finv);
-						dv3 = (fixed)(((v1 - v0) << FIXED_BITS) * finv);
-					} else {
-						dx3 = du3 = dv3 = 0;
-					}
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) * FloatInv(y2 - y0)) : 0;
-#else
-					if ((y1 - y0) != 0) {
-						float fdiv = y1 - y0;
-						dx3 = (fixed)(((x1 - x0) << FIXED_BITS) / fdiv);
-						du3 = (fixed)(((u1 - u0) << FIXED_BITS) / fdiv);
-						dv3 = (fixed)(((v1 - v0) << FIXED_BITS) / fdiv);
-					} else {
-						dx3 = du3 = dv3 = 0;
-					}
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) / (float)(y2 - y0)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					if ((y1 - y0) != 0) {
-						int iF, iS;
-						xInv((y1 - y0), iF, iS);
-						dx3 = xInvMulx((x1 - x0), iF, iS);
-						du3 = xInvMulx((u1 - u0), iF, iS);
-						dv3 = xInvMulx((v1 - v0), iF, iS);
-					} else {
-						dx3 = du3 = dv3 = 0;
-					}
-					dx4 = ((y2 - y0) != 0) ? xLoDivx((x2 - x0), (y2 - y0)) : 0;
-#else
-					if ((y1 - y0) != 0) {
-						dx3 = GPU_FAST_DIV((x1 - x0) << FIXED_BITS, (y1 - y0));
-						du3 = GPU_FAST_DIV((u1 - u0) << FIXED_BITS, (y1 - y0));
-						dv3 = GPU_FAST_DIV((v1 - v0) << FIXED_BITS, (y1 - y0));
-					} else {
-						dx3 = du3 = dv3 = 0;
-					}
-					dx4 = ((y2 - y0) != 0) ? GPU_FAST_DIV((x2 - x0) << FIXED_BITS, (y2 - y0)) : 0;
-#endif
-#endif
-				}
-			} else {
-				//senquack - break out of final loop if nothing to be drawn (1st loop
-				//           must always be taken to setup dx3/dx4)
-				if (y1 == y2) break;
-
-				ya = y1;  yb = y2;
-
-				if (dx < 0) {
-					x3 = i2x(x0);
-					x4 = i2x(x1);
-					u3 = i2x(u0);
-					v3 = i2x(v0);
-					if ((y1 - y0) != 0) {
-						x3 += (dx3 * (y1 - y0));
-						u3 += (du3 * (y1 - y0));
-						v3 += (dv3 * (y1 - y0));
-					}
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) * FloatInv(y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) / (float)(y2 - y1)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? xLoDivx((x2 - x1), (y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? GPU_FAST_DIV((x2 - x1) << FIXED_BITS, (y2 - y1)) : 0;
-#endif
-#endif
-				} else {
-					x3 = i2x(x1);
-					x4 = i2x(x0) + (dx4 * (y1 - y0));
-					u3 = i2x(u1);
-					v3 = i2x(v1);
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					if ((y2 - y1) != 0) {
-						float finv = FloatInv(y2 - y1);
-						dx3 = (fixed)(((x2 - x1) << FIXED_BITS) * finv);
-						du3 = (fixed)(((u2 - u1) << FIXED_BITS) * finv);
-						dv3 = (fixed)(((v2 - v1) << FIXED_BITS) * finv);
-					} else {
-						dx3 = du3 = dv3 = 0;
-					}
-#else
-					if ((y2 - y1) != 0) {
-						float fdiv = y2 - y1;
-						dx3 = (fixed)(((x2 - x1) << FIXED_BITS) / fdiv);
-						du3 = (fixed)(((u2 - u1) << FIXED_BITS) / fdiv);
-						dv3 = (fixed)(((v2 - v1) << FIXED_BITS) / fdiv);
-					} else {
-						dx3 = du3 = dv3 = 0;
-					}
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					if ((y2 - y1) != 0) {
-						int iF, iS;
-						xInv((y2 - y1), iF, iS);
-						dx3 = xInvMulx((x2 - x1), iF, iS);
-						du3 = xInvMulx((u2 - u1), iF, iS);
-						dv3 = xInvMulx((v2 - v1), iF, iS);
-					} else {
-						dx3 = du3 = dv3 = 0;
-					}
-#else 
-					if ((y2 - y1) != 0) {
-						dx3 = GPU_FAST_DIV((x2 - x1) << FIXED_BITS, (y2 - y1));
-						du3 = GPU_FAST_DIV((u2 - u1) << FIXED_BITS, (y2 - y1));
-						dv3 = GPU_FAST_DIV((v2 - v1) << FIXED_BITS, (y2 - y1));
-					} else {
-						dx3 = du3 = dv3 = 0;
-					}
-#endif
-#endif
-				}
-			}
-
-			s32 xmin, xmax, ymin, ymax;
-			xmin = gpu_unai.DrawingArea[0];  xmax = gpu_unai.DrawingArea[2];
-			ymin = gpu_unai.DrawingArea[1];  ymax = gpu_unai.DrawingArea[3];
-
-			if ((ymin - ya) > 0) {
-				x3 += dx3 * (ymin - ya);
-				x4 += dx4 * (ymin - ya);
-				u3 += du3 * (ymin - ya);
-				v3 += dv3 * (ymin - ya);
-				ya = ymin;
-			}
-
-			if (yb > ymax) yb = ymax;
-
-			int loop1 = yb - ya;
-			if (loop1 <= 0)
-				continue;
-
-			le16_t* PixelBase = &gpu_unai.vram[FRAME_OFFSET(0, ya)];
-			int li=gpu_unai.inn.ilace_mask;
-			int pi=(ProgressiveInterlaceEnabled()?(gpu_unai.inn.ilace_mask+1):0);
-			int pif=(ProgressiveInterlaceEnabled()?(gpu_unai.prog_ilace_flag?(gpu_unai.inn.ilace_mask+1):0):1);
-
-			for (; loop1; --loop1, ++ya, PixelBase += FRAME_WIDTH,
-					x3 += dx3, x4 += dx4,
-					u3 += du3, v3 += dv3 )
-			{
-				if (ya&li) continue;
-				if ((ya&pi)==pif) continue;
-
-				u32 u4, v4;
-
-				xa = FixedCeilToInt(x3);  xb = FixedCeilToInt(x4);
-				u4 = u3;  v4 = v3;
-
-				fixed itmp = i2x(xa) - x3;
-				if (itmp != 0) {
-					u4 += (du4 * itmp) >> FIXED_BITS;
-					v4 += (dv4 * itmp) >> FIXED_BITS;
-				}
-
-				u4 += fixed_HALF;
-				v4 += fixed_HALF;
-
-				if ((xmin - xa) > 0) {
-					u4 += du4 * (xmin - xa);
-					v4 += dv4 * (xmin - xa);
-					xa = xmin;
-				}
-
-				// Set u,v coords for inner driver
-				gpu_unai.inn.u = u4;
-				gpu_unai.inn.v = v4;
-
-				if (xb > xmax) xb = xmax;
-				if ((xb - xa) > 0)
-					gpuPolySpanDriver(gpu_unai, PixelBase + xa, (xb - xa), ya);
-			}
-		}
-	} while (++cur_pass < total_passes);
+	polyDrawTriangle<POLYTYPE_FT>(&vbuf[0], gpuPolySpanDriver);
+	if (is_quad)
+		polyDrawTriangle<POLYTYPE_FT>(&vbuf[1], gpuPolySpanDriver);
 }
 
 /*----------------------------------------------------------------------
@@ -716,345 +464,9 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 	PolyVertex vbuf[4];
 	polyInitVertexBuffer(vbuf, packet, POLYTYPE_G, is_quad);
 
-	int total_passes = is_quad ? 2 : 1;
-	int cur_pass = 0;
-	do
-	{
-		const PolyVertex* vptrs[3];
-		s32 x_off, y_off;
-		if (!polyUseTriangle(vbuf, cur_pass, vptrs, x_off, y_off))
-			continue;
-
-		s32 xa, xb, ya, yb;
-		s32 x3, dx3, x4, dx4, dx;
-		s32 r3, dr3, g3, dg3, b3, db3;
-		s32 x0, x1, x2, y0, y1, y2;
-		s32 r0, r1, r2, g0, g1, g2, b0, b1, b2;
-		s32 dr4, dg4, db4;
-
-		x0 = vptrs[0]->x + x_off; y0 = vptrs[0]->y + y_off;
-		r0 = vptrs[0]->col.r;     g0 = vptrs[0]->col.g;  b0 = vptrs[0]->col.b;
-		x1 = vptrs[1]->x + x_off; y1 = vptrs[1]->y + y_off;
-		r1 = vptrs[1]->col.r;     g1 = vptrs[1]->col.g;  b1 = vptrs[1]->col.b;
-		x2 = vptrs[2]->x + x_off; y2 = vptrs[2]->y + y_off;
-		r2 = vptrs[2]->col.r;     g2 = vptrs[2]->col.g;  b2 = vptrs[2]->col.b;
-
-		ya = y2 - y0;
-		yb = y2 - y1;
-		dx4 = (x2 - x1) * ya - (x2 - x0) * yb;
-		dr4 = (r2 - r1) * ya - (r2 - r0) * yb;
-		dg4 = (g2 - g1) * ya - (g2 - g0) * yb;
-		db4 = (b2 - b1) * ya - (b2 - b0) * yb;
-		dx = dx4;
-		if (dx4 < 0) {
-			dx4 = -dx4;
-			dr4 = -dr4;
-			dg4 = -dg4;
-			db4 = -db4;
-		}
-
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-		if (dx4 != 0) {
-			float finv = FloatInv(dx4);
-			dr4 = (fixed)((dr4 << FIXED_BITS) * finv);
-			dg4 = (fixed)((dg4 << FIXED_BITS) * finv);
-			db4 = (fixed)((db4 << FIXED_BITS) * finv);
-		} else {
-			dr4 = dg4 = db4 = 0;
-		}
-#else
-		if (dx4 != 0) {
-			float fdiv = dx4;
-			dr4 = (fixed)((dr4 << FIXED_BITS) / fdiv);
-			dg4 = (fixed)((dg4 << FIXED_BITS) / fdiv);
-			db4 = (fixed)((db4 << FIXED_BITS) / fdiv);
-		} else {
-			dr4 = dg4 = db4 = 0;
-		}
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-		if (dx4 != 0) {
-			int iF, iS;
-			xInv(dx4, iF, iS);
-			dr4 = xInvMulx(dr4, iF, iS);
-			dg4 = xInvMulx(dg4, iF, iS);
-			db4 = xInvMulx(db4, iF, iS);
-		} else {
-			dr4 = dg4 = db4 = 0;
-		}
-#else
-		if (dx4 != 0) {
-			dr4 = GPU_FAST_DIV(dr4 << FIXED_BITS, dx4);
-			dg4 = GPU_FAST_DIV(dg4 << FIXED_BITS, dx4);
-			db4 = GPU_FAST_DIV(db4 << FIXED_BITS, dx4);
-		} else {
-			dr4 = dg4 = db4 = 0;
-		}
-#endif
-#endif
-		// Setup packed Gouraud increment for inner driver
-		gpu_unai.inn.gInc = gpuPackGouraudColInc(dr4, dg4, db4);
-
-		for (s32 loop0 = 2; loop0; loop0--) {
-			if (loop0 == 2) {
-				ya = y0;
-				yb = y1;
-				x3 = x4 = i2x(x0);
-				r3 = i2x(r0);
-				g3 = i2x(g0);
-				b3 = i2x(b0);
-				if (dx < 0) {
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					if ((y2 - y0) != 0) {
-						float finv = FloatInv(y2 - y0);
-						dx3 = (fixed)(((x2 - x0) << FIXED_BITS) * finv);
-						dr3 = (fixed)(((r2 - r0) << FIXED_BITS) * finv);
-						dg3 = (fixed)(((g2 - g0) << FIXED_BITS) * finv);
-						db3 = (fixed)(((b2 - b0) << FIXED_BITS) * finv);
-					} else {
-						dx3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) * FloatInv(y1 - y0)) : 0;
-#else
-					if ((y2 - y0) != 0) {
-						float fdiv = y2 - y0;
-						dx3 = (fixed)(((x2 - x0) << FIXED_BITS) / fdiv);
-						dr3 = (fixed)(((r2 - r0) << FIXED_BITS) / fdiv);
-						dg3 = (fixed)(((g2 - g0) << FIXED_BITS) / fdiv);
-						db3 = (fixed)(((b2 - b0) << FIXED_BITS) / fdiv);
-					} else {
-						dx3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) / (float)(y1 - y0)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					if ((y2 - y0) != 0) {
-						int iF, iS;
-						xInv((y2 - y0), iF, iS);
-						dx3 = xInvMulx((x2 - x0), iF, iS);
-						dr3 = xInvMulx((r2 - r0), iF, iS);
-						dg3 = xInvMulx((g2 - g0), iF, iS);
-						db3 = xInvMulx((b2 - b0), iF, iS);
-					} else {
-						dx3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y1 - y0) != 0) ? xLoDivx((x1 - x0), (y1 - y0)) : 0;
-#else
-					if ((y2 - y0) != 0) {
-						dx3 = GPU_FAST_DIV((x2 - x0) << FIXED_BITS, (y2 - y0));
-						dr3 = GPU_FAST_DIV((r2 - r0) << FIXED_BITS, (y2 - y0));
-						dg3 = GPU_FAST_DIV((g2 - g0) << FIXED_BITS, (y2 - y0));
-						db3 = GPU_FAST_DIV((b2 - b0) << FIXED_BITS, (y2 - y0));
-					} else {
-						dx3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y1 - y0) != 0) ? GPU_FAST_DIV((x1 - x0) << FIXED_BITS, (y1 - y0)) : 0;
-#endif
-#endif
-				} else {
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					if ((y1 - y0) != 0) {
-						float finv = FloatInv(y1 - y0);
-						dx3 = (fixed)(((x1 - x0) << FIXED_BITS) * finv);
-						dr3 = (fixed)(((r1 - r0) << FIXED_BITS) * finv);
-						dg3 = (fixed)(((g1 - g0) << FIXED_BITS) * finv);
-						db3 = (fixed)(((b1 - b0) << FIXED_BITS) * finv);
-					} else {
-						dx3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) * FloatInv(y2 - y0)) : 0;
-#else
-					if ((y1 - y0) != 0) {
-						float fdiv = y1 - y0;
-						dx3 = (fixed)(((x1 - x0) << FIXED_BITS) / fdiv);
-						dr3 = (fixed)(((r1 - r0) << FIXED_BITS) / fdiv);
-						dg3 = (fixed)(((g1 - g0) << FIXED_BITS) / fdiv);
-						db3 = (fixed)(((b1 - b0) << FIXED_BITS) / fdiv);
-					} else {
-						dx3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) / (float)(y2 - y0)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					if ((y1 - y0) != 0) {
-						int iF, iS;
-						xInv((y1 - y0), iF, iS);
-						dx3 = xInvMulx((x1 - x0), iF, iS);
-						dr3 = xInvMulx((r1 - r0), iF, iS);
-						dg3 = xInvMulx((g1 - g0), iF, iS);
-						db3 = xInvMulx((b1 - b0), iF, iS);
-					} else {
-						dx3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y2 - y0) != 0) ? xLoDivx((x2 - x0), (y2 - y0)) : 0;
-#else
-					if ((y1 - y0) != 0) {
-						dx3 = GPU_FAST_DIV((x1 - x0) << FIXED_BITS, (y1 - y0));
-						dr3 = GPU_FAST_DIV((r1 - r0) << FIXED_BITS, (y1 - y0));
-						dg3 = GPU_FAST_DIV((g1 - g0) << FIXED_BITS, (y1 - y0));
-						db3 = GPU_FAST_DIV((b1 - b0) << FIXED_BITS, (y1 - y0));
-					} else {
-						dx3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y2 - y0) != 0) ? GPU_FAST_DIV((x2 - x0) << FIXED_BITS, (y2 - y0)) : 0;
-#endif
-#endif
-				}
-			} else {
-				//senquack - break out of final loop if nothing to be drawn (1st loop
-				//           must always be taken to setup dx3/dx4)
-				if (y1 == y2) break;
-
-				ya = y1;  yb = y2;
-
-				if (dx < 0) {
-					x3 = i2x(x0);  x4 = i2x(x1);
-					r3 = i2x(r0);  g3 = i2x(g0);  b3 = i2x(b0);
-
-					if ((y1 - y0) != 0) {
-						x3 += (dx3 * (y1 - y0));
-						r3 += (dr3 * (y1 - y0));
-						g3 += (dg3 * (y1 - y0));
-						b3 += (db3 * (y1 - y0));
-					}
-
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) * FloatInv(y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) / (float)(y2 - y1)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? xLoDivx((x2 - x1), (y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? GPU_FAST_DIV((x2 - x1) << FIXED_BITS, (y2 - y1)) : 0;
-#endif
-#endif
-				} else {
-					x3 = i2x(x1);
-					x4 = i2x(x0) + (dx4 * (y1 - y0));
-
-					r3 = i2x(r1);  g3 = i2x(g1);  b3 = i2x(b1);
-
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					if ((y2 - y1) != 0) {
-						float finv = FloatInv(y2 - y1);
-						dx3 = (fixed)(((x2 - x1) << FIXED_BITS) * finv);
-						dr3 = (fixed)(((r2 - r1) << FIXED_BITS) * finv);
-						dg3 = (fixed)(((g2 - g1) << FIXED_BITS) * finv);
-						db3 = (fixed)(((b2 - b1) << FIXED_BITS) * finv);
-					} else {
-						dx3 = dr3 = dg3 = db3 = 0;
-					}
-#else
-					if ((y2 - y1) != 0) {
-						float fdiv = y2 - y1;
-						dx3 = (fixed)(((x2 - x1) << FIXED_BITS) / fdiv);
-						dr3 = (fixed)(((r2 - r1) << FIXED_BITS) / fdiv);
-						dg3 = (fixed)(((g2 - g1) << FIXED_BITS) / fdiv);
-						db3 = (fixed)(((b2 - b1) << FIXED_BITS) / fdiv);
-					} else {
-						dx3 = dr3 = dg3 = db3 = 0;
-					}
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					if ((y2 - y1) != 0) {
-						int iF, iS;
-						xInv((y2 - y1), iF, iS);
-						dx3 = xInvMulx((x2 - x1), iF, iS);
-						dr3 = xInvMulx((r2 - r1), iF, iS);
-						dg3 = xInvMulx((g2 - g1), iF, iS);
-						db3 = xInvMulx((b2 - b1), iF, iS);
-					} else {
-						dx3 = dr3 = dg3 = db3 = 0;
-					}
-#else
-					if ((y2 - y1) != 0) {
-						dx3 = GPU_FAST_DIV((x2 - x1) << FIXED_BITS, (y2 - y1));
-						dr3 = GPU_FAST_DIV((r2 - r1) << FIXED_BITS, (y2 - y1));
-						dg3 = GPU_FAST_DIV((g2 - g1) << FIXED_BITS, (y2 - y1));
-						db3 = GPU_FAST_DIV((b2 - b1) << FIXED_BITS, (y2 - y1));
-					} else {
-						dx3 = dr3 = dg3 = db3 = 0;
-					}
-#endif
-#endif
-				}
-			}
-
-			s32 xmin, xmax, ymin, ymax;
-			xmin = gpu_unai.DrawingArea[0];  xmax = gpu_unai.DrawingArea[2];
-			ymin = gpu_unai.DrawingArea[1];  ymax = gpu_unai.DrawingArea[3];
-
-			if ((ymin - ya) > 0) {
-				x3 += (dx3 * (ymin - ya));
-				x4 += (dx4 * (ymin - ya));
-				r3 += (dr3 * (ymin - ya));
-				g3 += (dg3 * (ymin - ya));
-				b3 += (db3 * (ymin - ya));
-				ya = ymin;
-			}
-
-			if (yb > ymax) yb = ymax;
-
-			int loop1 = yb - ya;
-			if (loop1 <= 0)
-				continue;
-
-			le16_t* PixelBase = &gpu_unai.vram[FRAME_OFFSET(0, ya)];
-			int li=gpu_unai.inn.ilace_mask;
-			int pi=(ProgressiveInterlaceEnabled()?(gpu_unai.inn.ilace_mask+1):0);
-			int pif=(ProgressiveInterlaceEnabled()?(gpu_unai.prog_ilace_flag?(gpu_unai.inn.ilace_mask+1):0):1);
-
-			for (; loop1; --loop1, ++ya, PixelBase += FRAME_WIDTH,
-					x3 += dx3, x4 += dx4,
-					r3 += dr3, g3 += dg3, b3 += db3 )
-			{
-				if (ya&li) continue;
-				if ((ya&pi)==pif) continue;
-
-				u32 r4, g4, b4;
-
-				xa = FixedCeilToInt(x3);
-				xb = FixedCeilToInt(x4);
-				r4 = r3;  g4 = g3;  b4 = b3;
-
-				fixed itmp = i2x(xa) - x3;
-				if (itmp != 0) {
-					r4 += (dr4 * itmp) >> FIXED_BITS;
-					g4 += (dg4 * itmp) >> FIXED_BITS;
-					b4 += (db4 * itmp) >> FIXED_BITS;
-				}
-
-				r4 += fixed_HALF;
-				g4 += fixed_HALF;
-				b4 += fixed_HALF;
-
-				if ((xmin - xa) > 0) {
-					r4 += (dr4 * (xmin - xa));
-					g4 += (dg4 * (xmin - xa));
-					b4 += (db4 * (xmin - xa));
-					xa = xmin;
-				}
-
-				// Setup packed Gouraud color for inner driver
-				gpu_unai.inn.gCol = gpuPackGouraudCol(r4, g4, b4);
-
-				if (xb > xmax) xb = xmax;
-				if ((xb - xa) > 0)
-					gpuPolySpanDriver(gpu_unai, PixelBase + xa, (xb - xa), ya);
-			}
-		}
-	} while (++cur_pass < total_passes);
+	polyDrawTriangle<POLYTYPE_G>(&vbuf[0], gpuPolySpanDriver);
+	if (is_quad)
+		polyDrawTriangle<POLYTYPE_G>(&vbuf[1], gpuPolySpanDriver);
 }
 
 /*----------------------------------------------------------------------
@@ -1065,403 +477,9 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 	PolyVertex vbuf[4];
 	polyInitVertexBuffer(vbuf, packet, POLYTYPE_GT, is_quad);
 
-	int total_passes = is_quad ? 2 : 1;
-	int cur_pass = 0;
-	do
-	{
-		const PolyVertex* vptrs[3];
-		s32 x_off, y_off;
-		if (!polyUseTriangle(vbuf, cur_pass, vptrs, x_off, y_off))
-			continue;
-
-		s32 xa, xb, ya, yb;
-		s32 x3, dx3, x4, dx4, dx;
-		s32 u3, du3, v3, dv3;
-		s32 r3, dr3, g3, dg3, b3, db3;
-		s32 x0, x1, x2, y0, y1, y2;
-		s32 u0, u1, u2, v0, v1, v2;
-		s32 r0, r1, r2, g0, g1, g2, b0, b1, b2;
-		s32 du4, dv4;
-		s32 dr4, dg4, db4;
-
-		x0 = vptrs[0]->x + x_off; y0 = vptrs[0]->y + y_off;
-		u0 = vptrs[0]->tex.u;     v0 = vptrs[0]->tex.v;
-		r0 = vptrs[0]->col.r;     g0 = vptrs[0]->col.g;  b0 = vptrs[0]->col.b;
-		x1 = vptrs[1]->x + x_off; y1 = vptrs[1]->y + y_off;
-		u1 = vptrs[1]->tex.u;     v1 = vptrs[1]->tex.v;
-		r1 = vptrs[1]->col.r;     g1 = vptrs[1]->col.g;  b1 = vptrs[1]->col.b;
-		x2 = vptrs[2]->x + x_off; y2 = vptrs[2]->y + y_off;
-		u2 = vptrs[2]->tex.u;     v2 = vptrs[2]->tex.v;
-		r2 = vptrs[2]->col.r;     g2 = vptrs[2]->col.g;  b2 = vptrs[2]->col.b;
-
-		ya = y2 - y0;
-		yb = y2 - y1;
-		dx4 = (x2 - x1) * ya - (x2 - x0) * yb;
-		du4 = (u2 - u1) * ya - (u2 - u0) * yb;
-		dv4 = (v2 - v1) * ya - (v2 - v0) * yb;
-		dr4 = (r2 - r1) * ya - (r2 - r0) * yb;
-		dg4 = (g2 - g1) * ya - (g2 - g0) * yb;
-		db4 = (b2 - b1) * ya - (b2 - b0) * yb;
-		dx = dx4;
-		if (dx4 < 0) {
-			dx4 = -dx4;
-			du4 = -du4;
-			dv4 = -dv4;
-			dr4 = -dr4;
-			dg4 = -dg4;
-			db4 = -db4;
-		}
-
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-		if (dx4 != 0) {
-			float finv = FloatInv(dx4);
-			du4 = (fixed)((du4 << FIXED_BITS) * finv);
-			dv4 = (fixed)((dv4 << FIXED_BITS) * finv);
-			dr4 = (fixed)((dr4 << FIXED_BITS) * finv);
-			dg4 = (fixed)((dg4 << FIXED_BITS) * finv);
-			db4 = (fixed)((db4 << FIXED_BITS) * finv);
-		} else {
-			du4 = dv4 = dr4 = dg4 = db4 = 0;
-		}
-#else
-		if (dx4 != 0) {
-			float fdiv = dx4;
-			du4 = (fixed)((du4 << FIXED_BITS) / fdiv);
-			dv4 = (fixed)((dv4 << FIXED_BITS) / fdiv);
-			dr4 = (fixed)((dr4 << FIXED_BITS) / fdiv);
-			dg4 = (fixed)((dg4 << FIXED_BITS) / fdiv);
-			db4 = (fixed)((db4 << FIXED_BITS) / fdiv);
-		} else {
-			du4 = dv4 = dr4 = dg4 = db4 = 0;
-		}
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-		if (dx4 != 0) {
-			int iF, iS;
-			xInv(dx4, iF, iS);
-			du4 = xInvMulx(du4, iF, iS);
-			dv4 = xInvMulx(dv4, iF, iS);
-			dr4 = xInvMulx(dr4, iF, iS);
-			dg4 = xInvMulx(dg4, iF, iS);
-			db4 = xInvMulx(db4, iF, iS);
-		} else {
-			du4 = dv4 = dr4 = dg4 = db4 = 0;
-		}
-#else
-		if (dx4 != 0) {
-			du4 = GPU_FAST_DIV(du4 << FIXED_BITS, dx4);
-			dv4 = GPU_FAST_DIV(dv4 << FIXED_BITS, dx4);
-			dr4 = GPU_FAST_DIV(dr4 << FIXED_BITS, dx4);
-			dg4 = GPU_FAST_DIV(dg4 << FIXED_BITS, dx4);
-			db4 = GPU_FAST_DIV(db4 << FIXED_BITS, dx4);
-		} else {
-			du4 = dv4 = dr4 = dg4 = db4 = 0;
-		}
-#endif
-#endif
-		// Set u,v increments and packed Gouraud increment for inner driver
-		gpu_unai.inn.u_inc = du4;
-		gpu_unai.inn.v_inc = dv4;
-		gpu_unai.inn.gInc = gpuPackGouraudColInc(dr4, dg4, db4);
-
-		for (s32 loop0 = 2; loop0; loop0--) {
-			if (loop0 == 2) {
-				ya = y0;  yb = y1;
-				x3 = x4 = i2x(x0);
-				u3 = i2x(u0);  v3 = i2x(v0);
-				r3 = i2x(r0);  g3 = i2x(g0);  b3 = i2x(b0);
-				if (dx < 0) {
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					if ((y2 - y0) != 0) {
-						float finv = FloatInv(y2 - y0);
-						dx3 = (fixed)(((x2 - x0) << FIXED_BITS) * finv);
-						du3 = (fixed)(((u2 - u0) << FIXED_BITS) * finv);
-						dv3 = (fixed)(((v2 - v0) << FIXED_BITS) * finv);
-						dr3 = (fixed)(((r2 - r0) << FIXED_BITS) * finv);
-						dg3 = (fixed)(((g2 - g0) << FIXED_BITS) * finv);
-						db3 = (fixed)(((b2 - b0) << FIXED_BITS) * finv);
-					} else {
-						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) * FloatInv(y1 - y0)) : 0;
-#else
-					if ((y2 - y0) != 0) {
-						float fdiv = y2 - y0;
-						dx3 = (fixed)(((x2 - x0) << FIXED_BITS) / fdiv);
-						du3 = (fixed)(((u2 - u0) << FIXED_BITS) / fdiv);
-						dv3 = (fixed)(((v2 - v0) << FIXED_BITS) / fdiv);
-						dr3 = (fixed)(((r2 - r0) << FIXED_BITS) / fdiv);
-						dg3 = (fixed)(((g2 - g0) << FIXED_BITS) / fdiv);
-						db3 = (fixed)(((b2 - b0) << FIXED_BITS) / fdiv);
-					} else {
-						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) / (float)(y1 - y0)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					if ((y2 - y0) != 0) {
-						int iF, iS;
-						xInv((y2 - y0), iF, iS);
-						dx3 = xInvMulx((x2 - x0), iF, iS);
-						du3 = xInvMulx((u2 - u0), iF, iS);
-						dv3 = xInvMulx((v2 - v0), iF, iS);
-						dr3 = xInvMulx((r2 - r0), iF, iS);
-						dg3 = xInvMulx((g2 - g0), iF, iS);
-						db3 = xInvMulx((b2 - b0), iF, iS);
-					} else {
-						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y1 - y0) != 0) ? xLoDivx((x1 - x0), (y1 - y0)) : 0;
-#else
-					if ((y2 - y0) != 0) {
-						dx3 = GPU_FAST_DIV((x2 - x0) << FIXED_BITS, (y2 - y0));
-						du3 = GPU_FAST_DIV((u2 - u0) << FIXED_BITS, (y2 - y0));
-						dv3 = GPU_FAST_DIV((v2 - v0) << FIXED_BITS, (y2 - y0));
-						dr3 = GPU_FAST_DIV((r2 - r0) << FIXED_BITS, (y2 - y0));
-						dg3 = GPU_FAST_DIV((g2 - g0) << FIXED_BITS, (y2 - y0));
-						db3 = GPU_FAST_DIV((b2 - b0) << FIXED_BITS, (y2 - y0));
-					} else {
-						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y1 - y0) != 0) ? GPU_FAST_DIV((x1 - x0) << FIXED_BITS, (y1 - y0)) : 0;
-#endif
-#endif
-				} else {
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					if ((y1 - y0) != 0) {
-						float finv = FloatInv(y1 - y0);
-						dx3 = (fixed)(((x1 - x0) << FIXED_BITS) * finv);
-						du3 = (fixed)(((u1 - u0) << FIXED_BITS) * finv);
-						dv3 = (fixed)(((v1 - v0) << FIXED_BITS) * finv);
-						dr3 = (fixed)(((r1 - r0) << FIXED_BITS) * finv);
-						dg3 = (fixed)(((g1 - g0) << FIXED_BITS) * finv);
-						db3 = (fixed)(((b1 - b0) << FIXED_BITS) * finv);
-					} else {
-						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) * FloatInv(y2 - y0)) : 0;
-#else
-					if ((y1 - y0) != 0) {
-						float fdiv = y1 - y0;
-						dx3 = (fixed)(((x1 - x0) << FIXED_BITS) / fdiv);
-						du3 = (fixed)(((u1 - u0) << FIXED_BITS) / fdiv);
-						dv3 = (fixed)(((v1 - v0) << FIXED_BITS) / fdiv);
-						dr3 = (fixed)(((r1 - r0) << FIXED_BITS) / fdiv);
-						dg3 = (fixed)(((g1 - g0) << FIXED_BITS) / fdiv);
-						db3 = (fixed)(((b1 - b0) << FIXED_BITS) / fdiv);
-					} else {
-						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) / float(y2 - y0)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					if ((y1 - y0) != 0) {
-						int iF, iS;
-						xInv((y1 - y0), iF, iS);
-						dx3 = xInvMulx((x1 - x0), iF, iS);
-						du3 = xInvMulx((u1 - u0), iF, iS);
-						dv3 = xInvMulx((v1 - v0), iF, iS);
-						dr3 = xInvMulx((r1 - r0), iF, iS);
-						dg3 = xInvMulx((g1 - g0), iF, iS);
-						db3 = xInvMulx((b1 - b0), iF, iS);
-					} else {
-						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y2 - y0) != 0) ? xLoDivx((x2 - x0), (y2 - y0)) : 0;
-#else
-					if ((y1 - y0) != 0) {
-						dx3 = GPU_FAST_DIV((x1 - x0) << FIXED_BITS, (y1 - y0));
-						du3 = GPU_FAST_DIV((u1 - u0) << FIXED_BITS, (y1 - y0));
-						dv3 = GPU_FAST_DIV((v1 - v0) << FIXED_BITS, (y1 - y0));
-						dr3 = GPU_FAST_DIV((r1 - r0) << FIXED_BITS, (y1 - y0));
-						dg3 = GPU_FAST_DIV((g1 - g0) << FIXED_BITS, (y1 - y0));
-						db3 = GPU_FAST_DIV((b1 - b0) << FIXED_BITS, (y1 - y0));
-					} else {
-						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
-					}
-					dx4 = ((y2 - y0) != 0) ? GPU_FAST_DIV((x2 - x0) << FIXED_BITS, (y2 - y0)) : 0;
-#endif
-#endif
-				}
-			} else {
-				//senquack - break out of final loop if nothing to be drawn (1st loop
-				//           must always be taken to setup dx3/dx4)
-				if (y1 == y2) break;
-
-				ya = y1;  yb = y2;
-
-				if (dx < 0) {
-					x3 = i2x(x0);  x4 = i2x(x1);
-					u3 = i2x(u0);  v3 = i2x(v0);
-					r3 = i2x(r0);  g3 = i2x(g0);  b3 = i2x(b0);
-
-					if ((y1 - y0) != 0) {
-						x3 += (dx3 * (y1 - y0));
-						u3 += (du3 * (y1 - y0));
-						v3 += (dv3 * (y1 - y0));
-						r3 += (dr3 * (y1 - y0));
-						g3 += (dg3 * (y1 - y0));
-						b3 += (db3 * (y1 - y0));
-					}
-
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) * FloatInv(y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) / (float)(y2 - y1)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? xLoDivx((x2 - x1), (y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? GPU_FAST_DIV((x2 - x1) << FIXED_BITS, (y2 - y1)) : 0;
-#endif
-#endif
-				} else {
-					x3 = i2x(x1);
-					x4 = i2x(x0) + (dx4 * (y1 - y0));
-
-					u3 = i2x(u1);  v3 = i2x(v1);
-					r3 = i2x(r1);  g3 = i2x(g1);  b3 = i2x(b1);
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					if ((y2 - y1) != 0) {
-						float finv = FloatInv(y2 - y1);
-						dx3 = (fixed)(((x2 - x1) << FIXED_BITS) * finv);
-						du3 = (fixed)(((u2 - u1) << FIXED_BITS) * finv);
-						dv3 = (fixed)(((v2 - v1) << FIXED_BITS) * finv);
-						dr3 = (fixed)(((r2 - r1) << FIXED_BITS) * finv);
-						dg3 = (fixed)(((g2 - g1) << FIXED_BITS) * finv);
-						db3 = (fixed)(((b2 - b1) << FIXED_BITS) * finv);
-					} else {
-						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
-					}
-#else
-					if ((y2 - y1) != 0) {
-						float fdiv = y2 - y1;
-						dx3 = (fixed)(((x2 - x1) << FIXED_BITS) / fdiv);
-						du3 = (fixed)(((u2 - u1) << FIXED_BITS) / fdiv);
-						dv3 = (fixed)(((v2 - v1) << FIXED_BITS) / fdiv);
-						dr3 = (fixed)(((r2 - r1) << FIXED_BITS) / fdiv);
-						dg3 = (fixed)(((g2 - g1) << FIXED_BITS) / fdiv);
-						db3 = (fixed)(((b2 - b1) << FIXED_BITS) / fdiv);
-					} else {
-						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
-					}
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					if ((y2 - y1) != 0) {
-						int iF, iS;
-						xInv((y2 - y1), iF, iS);
-						dx3 = xInvMulx((x2 - x1), iF, iS);
-						du3 = xInvMulx((u2 - u1), iF, iS);
-						dv3 = xInvMulx((v2 - v1), iF, iS);
-						dr3 = xInvMulx((r2 - r1), iF, iS);
-						dg3 = xInvMulx((g2 - g1), iF, iS);
-						db3 = xInvMulx((b2 - b1), iF, iS);
-					} else {
-						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
-					}
-#else
-					if ((y2 - y1) != 0) {
-						dx3 = GPU_FAST_DIV((x2 - x1) << FIXED_BITS, (y2 - y1));
-						du3 = GPU_FAST_DIV((u2 - u1) << FIXED_BITS, (y2 - y1));
-						dv3 = GPU_FAST_DIV((v2 - v1) << FIXED_BITS, (y2 - y1));
-						dr3 = GPU_FAST_DIV((r2 - r1) << FIXED_BITS, (y2 - y1));
-						dg3 = GPU_FAST_DIV((g2 - g1) << FIXED_BITS, (y2 - y1));
-						db3 = GPU_FAST_DIV((b2 - b1) << FIXED_BITS, (y2 - y1));
-					} else {
-						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
-					}
-#endif
-#endif
-				}
-			}
-
-			s32 xmin, xmax, ymin, ymax;
-			xmin = gpu_unai.DrawingArea[0];  xmax = gpu_unai.DrawingArea[2];
-			ymin = gpu_unai.DrawingArea[1];  ymax = gpu_unai.DrawingArea[3];
-
-			if ((ymin - ya) > 0) {
-				x3 += (dx3 * (ymin - ya));
-				x4 += (dx4 * (ymin - ya));
-				u3 += (du3 * (ymin - ya));
-				v3 += (dv3 * (ymin - ya));
-				r3 += (dr3 * (ymin - ya));
-				g3 += (dg3 * (ymin - ya));
-				b3 += (db3 * (ymin - ya));
-				ya = ymin;
-			}
-
-			if (yb > ymax) yb = ymax;
-
-			int loop1 = yb - ya;
-			if (loop1 <= 0)
-				continue;
-
-			le16_t* PixelBase = &gpu_unai.vram[FRAME_OFFSET(0, ya)];
-			int li=gpu_unai.inn.ilace_mask;
-			int pi=(ProgressiveInterlaceEnabled()?(gpu_unai.inn.ilace_mask+1):0);
-			int pif=(ProgressiveInterlaceEnabled()?(gpu_unai.prog_ilace_flag?(gpu_unai.inn.ilace_mask+1):0):1);
-
-			for (; loop1; --loop1, ++ya, PixelBase += FRAME_WIDTH,
-					x3 += dx3, x4 += dx4,
-					u3 += du3, v3 += dv3,
-					r3 += dr3, g3 += dg3, b3 += db3 )
-			{
-				if (ya&li) continue;
-				if ((ya&pi)==pif) continue;
-
-				u32 u4, v4;
-				u32 r4, g4, b4;
-
-				xa = FixedCeilToInt(x3);
-				xb = FixedCeilToInt(x4);
-				u4 = u3;  v4 = v3;
-				r4 = r3;  g4 = g3;  b4 = b3;
-
-				fixed itmp = i2x(xa) - x3;
-				if (itmp != 0) {
-					u4 += (du4 * itmp) >> FIXED_BITS;
-					v4 += (dv4 * itmp) >> FIXED_BITS;
-					r4 += (dr4 * itmp) >> FIXED_BITS;
-					g4 += (dg4 * itmp) >> FIXED_BITS;
-					b4 += (db4 * itmp) >> FIXED_BITS;
-				}
-
-				u4 += fixed_HALF;
-				v4 += fixed_HALF;
-				r4 += fixed_HALF;
-				g4 += fixed_HALF;
-				b4 += fixed_HALF;
-
-				if ((xmin - xa) > 0) {
-					u4 += du4 * (xmin - xa);
-					v4 += dv4 * (xmin - xa);
-					r4 += dr4 * (xmin - xa);
-					g4 += dg4 * (xmin - xa);
-					b4 += db4 * (xmin - xa);
-					xa = xmin;
-				}
-
-				// Set packed Gouraud color and u,v coords for inner driver
-				gpu_unai.inn.u = u4;
-				gpu_unai.inn.v = v4;
-				gpu_unai.inn.gCol = gpuPackGouraudCol(r4, g4, b4);
-
-				if (xb > xmax) xb = xmax;
-				if ((xb - xa) > 0)
-					gpuPolySpanDriver(gpu_unai, PixelBase + xa, (xb - xa), ya);
-			}
-		}
-	} while (++cur_pass < total_passes);
+	polyDrawTriangle<POLYTYPE_GT>(&vbuf[0], gpuPolySpanDriver);
+	if (is_quad)
+		polyDrawTriangle<POLYTYPE_GT>(&vbuf[1], gpuPolySpanDriver);
 }
 
 #endif /* __GPU_UNAI_GPU_RASTER_POLYGON_H__ */

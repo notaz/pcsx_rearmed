@@ -5075,7 +5075,6 @@ void render_block_copy(psx_gpu_struct *psx_gpu, u16 *source, u32 x, u32 y,
     return;
 
   flush_render_block_buffer(psx_gpu);
-  invalidate_texture_cache_region(psx_gpu, x, y, x + width - 1, y + height - 1);
 
   for(draw_y = 0; draw_y < height; draw_y++)
   {
@@ -5087,6 +5086,9 @@ void render_block_copy(psx_gpu_struct *psx_gpu, u16 *source, u32 x, u32 y,
     source += pitch;
     vram_ptr += 1024;
   }
+
+  // like the gpulib path (renderer_update_caches())
+  update_texture_cache_region(psx_gpu, x, y, x + width - 1, y + height - 1);
 }
 
 void render_block_move(psx_gpu_struct *psx_gpu, u32 source_x, u32 source_y,
