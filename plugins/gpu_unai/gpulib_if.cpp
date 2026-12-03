@@ -281,7 +281,9 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
           gpu_unai.Masking | Blending | gpu_unai.PixelMSB;
 
         if (!FastLightingEnabled()) {
-          driver_idx |= Lighting;
+          // like for gt polys, no lighting needed for the neutral color
+          if (Dithering || need_lighting(le32_raw(gpu_unai.PacketBuffer.U4[0])))
+            driver_idx |= Lighting;
         } else {
           if (!((gpu_unai.PacketBuffer.U1[0]>0x5F) && (gpu_unai.PacketBuffer.U1[1]>0x5F) && (gpu_unai.PacketBuffer.U1[2]>0x5F)))
             driver_idx |= Lighting;
@@ -331,7 +333,8 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
           gpu_unai.Masking | Blending | gpu_unai.PixelMSB;
 
         if (!FastLightingEnabled()) {
-          driver_idx |= Lighting;
+          if (dithering || need_lighting(le32_raw(gpu_unai.PacketBuffer.U4[0])))
+            driver_idx |= Lighting;
         } else {
           if (!((gpu_unai.PacketBuffer.U1[0]>0x5F) && (gpu_unai.PacketBuffer.U1[1]>0x5F) && (gpu_unai.PacketBuffer.U1[2]>0x5F)))
             driver_idx |= Lighting;

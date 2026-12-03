@@ -167,8 +167,8 @@ static noinline int prim_try_simplify_quad_t2(void *simplified,
     if (yd < 0)
       break;
     xd = LE16TOH(v[1].x) - LE16TOH(v[0].x);
-    ud = LE16TOH(v[1].u) - LE16TOH(v[0].u);
-    vd = LE16TOH(v[2].v) - LE16TOH(v[0].v);
+    ud = v[1].u - v[0].u;
+    vd = v[2].v - v[0].v;
 #ifdef STRICT
     if (xd != ud || yd != vd)
 #else
@@ -191,8 +191,8 @@ static noinline int prim_try_simplify_quad_gt2(void *simplified,
     if (yd < 0)
       break;
     xd = LE16TOH(v[1].t.x) - LE16TOH(v[0].t.x);
-    ud = LE16TOH(v[1].t.u) - LE16TOH(v[0].t.u);
-    vd = LE16TOH(v[2].t.v) - LE16TOH(v[0].t.v);
+    ud = v[1].t.u - v[0].t.u;
+    vd = v[2].t.v - v[0].t.v;
 #ifdef STRICT
     if (xd != ud || yd != vd)
 #else
