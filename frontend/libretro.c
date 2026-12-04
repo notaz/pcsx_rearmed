@@ -1304,7 +1304,7 @@ static void *save_open(const char *name, const char *mode)
 static int save_read(void *file, void *buf, u32 len)
 {
    struct save_fp *fp = file;
-   if (fp == NULL || buf == NULL)
+   if (fp == NULL || buf == INVALID_PTR)
       return -1;
 
    memcpy(buf, fp->buf + fp->pos, len);
@@ -1315,7 +1315,7 @@ static int save_read(void *file, void *buf, u32 len)
 static int save_write(void *file, const void *buf, u32 len)
 {
    struct save_fp *fp = file;
-   if (fp == NULL || buf == NULL)
+   if (fp == NULL || buf == INVALID_PTR)
       return -1;
 
    memcpy(fp->buf + fp->pos, buf, len);
