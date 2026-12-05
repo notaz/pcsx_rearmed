@@ -340,6 +340,39 @@ static void test_cdrom_seek_resp2_cancel(struct tstate *st)
         cdrom_dump_hist(st);
 }
 
+// Pause sent while SeekL is still running, as some games do (no wait for
+// the seek's INT2), then resent until it is accepted. Pause during the seek
+// may fail with "not ready", but the seek still finishes and a later Pause
+// must work; the drive must not stay in the seeking state.
+static void test_cdrom_seek_resp2_cancel_pause(struct tstate *st)
+{
+    u8 rirq = 0, rx[16];
+    int i, r = -1;
+    st->cd_hist_pos = 0xff;
+    st->tf_grp = 0;
+
+    assert_eq(st, cdr_do_cmd(st, CdlSetloc, prm3(0, 9, 0), NULL, rx), 1);
+    assert_eq(st, cdr_do_cmd(st, CdlSeekL, prm0(), NULL, rx), 1);
+    for (i = 0; i < 2000; i++) {
+        r = cdr_do_cmd(st, CdlPause, prm0(), &rirq, rx);
+        if (r != 2) // an error response has 2 bytes, Acknowledge 1
+            break;
+        delay(st, 1000);
+    }
+    assert_eq(st, rirq, Acknowledge);
+    assert_eq(st, r, 1);
+    if (rirq == Acknowledge) {
+        assert_eq(st, cdr_poll_read_2nd(st, Complete, rx), 1);
+        assert_eq(st, rx[0] & STATUS_SEEK, 0);
+    }
+    assert_eq(st, cdr_do_cmd(st, CdlNop, prm0(), NULL, rx), 1);
+    assert_eq(st, rx[0] & (STATUS_SEEK | STATUS_ERROR), 0);
+    if (st->tf_grp) {
+        printf("seek+pause: %d pause retries, last irq %02x\n", i, rirq);
+        cdrom_dump_hist(st);
+    }
+}
+
 #define ctc2(v, r) asm volatile("ctc2 %0, $" #r :: "r"(v))
 #define mtc2(v, r) asm volatile("mtc2 %0, $" #r :: "r"(v))
 
@@ -538,6 +571,7 @@ int main()
         test_cdrom_read_premature_pause(&st);
         test_cdrom_pause_resp2_cancel(&st);
         test_cdrom_seek_resp2_cancel(&st);
+        test_cdrom_seek_resp2_cancel_pause(&st);
     }
     else {
         test_cdrom_nocd(&st, buf[0] & STATUS_SHELLOPEN);
