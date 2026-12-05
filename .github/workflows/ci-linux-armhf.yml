@@ -32,6 +32,6 @@ jobs:
       run: |
         make -j$(getconf _NPROCESSORS_ONLN)
         make -C tools/
-        make -C tests/
+        make -C tests/ LIGHTREC=0
     - name: tests
       run: QEMU=qemu-armhf make -C tests/ run

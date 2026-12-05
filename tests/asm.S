@@ -218,8 +218,10 @@ smc_fail:
     swl   $t0, 3($s0)
 .endm
 
+# yes, this requires 2 nops
 .macro smc_st_swc2
     mtc2  $t0, $0
+    nop
     nop
     swc2  $0, 0($s0)
 .endm
