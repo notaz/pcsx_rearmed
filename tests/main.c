@@ -347,30 +347,72 @@ static void test_cdrom_seek_resp2_cancel(struct tstate *st)
 static void test_cdrom_seek_resp2_cancel_pause(struct tstate *st)
 {
     u8 rirq = 0, rx[16];
-    int i, r = -1;
+    int i, s, r = -1;
     st->cd_hist_pos = 0xff;
     st->tf_grp = 0;
 
     assert_eq(st, cdr_do_cmd(st, CdlSetloc, prm3(0, 9, 0), NULL, rx), 1);
     assert_eq(st, cdr_do_cmd(st, CdlSeekL, prm0(), NULL, rx), 1);
-    for (i = 0; i < 2000; i++) {
+    for (s = 0; s < 200; s++) {
         r = cdr_do_cmd(st, CdlPause, prm0(), &rirq, rx);
         if (r != 2) // an error response has 2 bytes, Acknowledge 1
             break;
-        delay(st, 1000);
+        delay(st, 5000);
     }
     assert_eq(st, rirq, Acknowledge);
     assert_eq(st, r, 1);
     if (rirq == Acknowledge) {
         assert_eq(st, cdr_poll_read_2nd(st, Complete, rx), 1);
-        assert_eq(st, rx[0] & STATUS_SEEK, 0);
+        assert_eq(st, rx[0], STATUS_ROTATING);
     }
     assert_eq(st, cdr_do_cmd(st, CdlNop, prm0(), NULL, rx), 1);
-    assert_eq(st, rx[0] & (STATUS_SEEK | STATUS_ERROR), 0);
+    assert_eq(st, rx[0], STATUS_ROTATING);
+    // the above CdlPause spam seems to mess up the controller,
+    // further non-status command takes much longer that usual
+    assert_eq(st, cdr_do_cmd(st, CdlSetloc, prm3(0, 2, 0), NULL, rx), 1);
+    assert_eq(st, cdr_do_cmd(st, CdlSeekL, prm0(), NULL, rx), 1);
+    for (i = 0; i < 3; i++) {
+        r = cdr_poll_irq(st, 1, 0);
+        if ((r & 0x1f) != 0)
+            break;
+    }
+    assert_eq(st, (r & 0x1f), Complete);
+    //printf("lirq %x #%d, spams: %d\n", r, i, s);
     if (st->tf_grp) {
-        printf("seek+pause: %d pause retries, last irq %02x\n", i, rirq);
+        printf("seek+pause: %d pause retries, last irq %02x\n", s, rirq);
         cdrom_dump_hist(st);
     }
+}
+
+static void test_cdrom_reset(struct tstate *st)
+{
+    u8 rirq, rx[16];
+    st->cd_hist_pos = 0xff;
+    st->tf_grp = 0;
+    assert_eq(st, cdr_do_cmd(st, CdlSetloc, prm3(0, 2, 0), NULL, rx), 1);
+    assert_eq(st, rx[0], STATUS_ROTATING);
+    assert_eq(st, cdr_do_cmd(st, CdlReadN, prm0(), NULL, rx), 1);
+    assert_eq(st, rx[0], STATUS_ROTATING);
+    assert_eq(st, cdr_poll_read_2nd(st, DataReady, rx), 1);
+    assert_eq(st, cdr_do_cmd(st, CdlGetlocL, prm0(), NULL, rx), 8);
+    assert_eq(st, rx[0], 0);
+    assert_eq(st, rx[1], 2);
+    assert_eq(st, cdr_do_cmd(st, CdlGetlocP, prm0(), NULL, rx), 8);
+    assert_eq(st, rx[0], 1); // track
+    assert_eq(st, rx[1], 1); // index
+    assert_eq(st, rx[2], 0); // mm (track)
+    assert_eq(st, rx[3], 0);
+    assert_eq(st, rx[5], 0); // mm (abs)
+    assert_eq(st, rx[6], 2);
+
+    assert_eq(st, cdr_do_cmd(st, CdlReset, prm0(), &rirq, rx), 1);
+    assert_eq(st, rx[0], STATUS_ROTATING | STATUS_READ);
+    assert_eq(st, cdr_poll_read_2nd(st, Complete, rx), 1);
+    assert_eq(st, rx[0], STATUS_ROTATING);
+    assert_eq(st, cdr_do_cmd(st, CdlGetlocL, prm0(), NULL, rx), 8);
+    assert_eq(st, cdr_do_cmd(st, CdlGetlocP, prm0(), NULL, rx), 8);
+    if (st->tf_grp)
+        cdrom_dump_hist(st);
 }
 
 #define ctc2(v, r) asm volatile("ctc2 %0, $" #r :: "r"(v))
@@ -572,6 +614,7 @@ int main()
         test_cdrom_pause_resp2_cancel(&st);
         test_cdrom_seek_resp2_cancel(&st);
         test_cdrom_seek_resp2_cancel_pause(&st);
+        test_cdrom_reset(&st);
     }
     else {
         test_cdrom_nocd(&st, buf[0] & STATUS_SHELLOPEN);

@@ -683,7 +683,6 @@ static void softReset(void)
 	}
 
 	cdr.FifoOffset = DATA_SIZE; // fifo empty
-	cdr.LocL[0] = LOCL_INVALID;
 	cdr.Mode = MODE_SIZE_2340;
 	cdr.Muted = FALSE;
 	SPU_setCDvol(cdr.AttenuatorLeftToLeft, cdr.AttenuatorLeftToRight,
@@ -1751,6 +1750,7 @@ void cdrReset() {
 	cdr.FilterChannel = 0;
 	cdr.IrqMask = 0x1f;
 	cdr.IrqStat = NoIntr;
+	cdr.LocL[0] = LOCL_INVALID;
 
 	// BIOS player - default values
 	cdr.AttenuatorLeftToLeft = 0x80;
