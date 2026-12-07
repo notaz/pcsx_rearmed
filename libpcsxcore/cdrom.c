@@ -683,7 +683,6 @@ static void softReset(void)
 	}
 
 	cdr.FifoOffset = DATA_SIZE; // fifo empty
-	cdr.LocL[0] = LOCL_INVALID;
 	cdr.Mode = MODE_SIZE_2340;
 	cdr.Muted = FALSE;
 	SPU_setCDvol(cdr.AttenuatorLeftToLeft, cdr.AttenuatorLeftToRight,
@@ -754,6 +753,19 @@ void cdrInterrupt(void) {
 	case DRIVESTATE_RESCAN_CD:
 		// no disk or busy with the initial scan, allowed cmds are limited
 		not_ready = CMD_WHILE_NOT_READY;
+		break;
+	case DRIVESTATE_SEEK:
+		if (!cdr.Reading && (s32)(psxRegs.cycle - cdr.LastReadSeekCycles) >= 0) {
+			SetPlaySeekRead(cdr.StatP, 0);
+			Find_CurTrack(cdr.SetSectorPlay);
+			read_ok = ReadTrack(cdr.SetSectorPlay);
+			if (read_ok && (buf = cdra_getBuffer()))
+				memcpy(cdr.LocL, buf, 8);
+			UpdateSubq(cdr.SetSectorPlay);
+			cdr.DriveState = DRIVESTATE_STANDBY;
+			cdr.TrackChanged = FALSE;
+			cdr.Result[0] = cdr.StatP;
+		}
 		break;
 	case DRIVESTATE_PAUSED:
 		if ((u32)(psxRegs.cycle - cdr.LastPauseCycles) > 100000u) {
@@ -1083,23 +1095,14 @@ void cdrInterrupt(void) {
 			- fix capcom logo
 			*/
 			second_resp_time = cdReadTime + seekTime;
+			cdr.LastReadSeekCycles = psxRegs.cycle + second_resp_time;
 			start_rotating = 1;
 			break;
 
 		case CdlSeekL + CMD_PART2:
 		case CdlSeekP + CMD_PART2:
-			SetPlaySeekRead(cdr.StatP, 0);
-			cdr.Result[0] = cdr.StatP;
+			// handled in previous switch()
 			IrqStat = Complete;
-
-			Find_CurTrack(cdr.SetSectorPlay);
-			read_ok = ReadTrack(cdr.SetSectorPlay);
-			if (read_ok && (buf = cdra_getBuffer()))
-				memcpy(cdr.LocL, buf, 8);
-			UpdateSubq(cdr.SetSectorPlay);
-			cdr.DriveState = DRIVESTATE_STANDBY;
-			cdr.TrackChanged = FALSE;
-			cdr.LastReadSeekCycles = psxRegs.cycle;
 			break;
 
 		case CdlTest:
@@ -1256,6 +1259,7 @@ void cdrInterrupt(void) {
 			else if (canDoTurbo())
 				cycles = cdReadTime / 2;
 			CDRPLAYREAD_INT(cycles, 1);
+			cdr.LastReadSeekCycles = psxRegs.event_cycles[PSXINT_CDREAD];
 
 			SetPlaySeekRead(cdr.StatP, STATUS_SEEK);
 			start_rotating = 1;
@@ -1746,6 +1750,7 @@ void cdrReset() {
 	cdr.FilterChannel = 0;
 	cdr.IrqMask = 0x1f;
 	cdr.IrqStat = NoIntr;
+	cdr.LocL[0] = LOCL_INVALID;
 
 	// BIOS player - default values
 	cdr.AttenuatorLeftToLeft = 0x80;

@@ -11,6 +11,13 @@ CFLAGS += -mno-gpopt -fomit-frame-pointer
 CFLAGS += -fno-builtin
 CFLAGS += -fno-strict-aliasing
 CFLAGS += -g -Wall -O2
+ifeq ($(shell uname -m),x86_64)
+LIGHTREC = 1
+endif
+ifeq ($(LIGHTREC),1)
+$(info some tests disabled for lightrec)
+CFLAGS += -DLIGHTREC
+endif
 ASFLAGS += -march=mips1 -mabi=32 -EL -fno-pic -mno-abicalls -g
 LDFLAGS += -Wl,-Map=$(TARGET).map -nostdlib -Tps-exe.ld -static -Wl,--gc-sections
 LDFLAGS += $(ARCHFLAGS) -Wl,--oformat=elf32-tradlittlemips
