@@ -348,6 +348,15 @@ OBJS += $(LCHDR_LZMA)/Asm/arm64/LzmaDecOpt.o
 $(OBJDIR)/$(LCHDR_LZMA)/src/%.o: CFLAGS += -DZ7_LZMA_DEC_OPT
 endif
 $(OBJDIR)/$(LCHDR)/src/%.o: CFLAGS += -I$(LCHDR_LZMA)/include
+# On slower hw skip the sync header + ECC regeneration that most (all?) games
+# don't need. Block CRC must then be off too as it covers the ECC.
+# Subcode is needed for subchannel reads (libcrypt and such).
+$(OBJDIR)/$(LCHDR)/src/%.o: CFLAGS += -DWANT_SUBCODE=1
+ifneq (,$(filter $(ARCH),x86_64 aarch64 arm64))
+$(OBJDIR)/$(LCHDR)/src/%.o: CFLAGS += -DWANT_RAW_DATA_SECTOR=1 -DVERIFY_BLOCK_CRC=1
+else
+$(OBJDIR)/$(LCHDR)/src/%.o: CFLAGS += -DWANT_RAW_DATA_SECTOR=0 -DVERIFY_BLOCK_CRC=0
+endif
 OBJS += $(LCHDR_ZSTD)/zstddeclib.o
 $(OBJDIR)/libpcsxcore/cdriso.o: CFLAGS += -Wno-unused-function
 CFLAGS += -DHAVE_CHD -I$(LCHDR)/include
