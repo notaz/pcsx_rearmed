@@ -241,6 +241,11 @@ else
   SOURCES_C += $(PEOPS_DIR)/gpulib_if.c
 endif
 
+ifneq (,$(filter $(TARGET_ARCH_ABI),armeabi armeabi-v7a))
+  COREFLAGS   += -DMDEC_ARM_ASM
+  SOURCES_ASM += $(CORE_DIR)/mdec_arm.S
+endif
+
 ifeq ($(TARGET_ARCH_ABI),armeabi-v7a)
   COREFLAGS   += -DHAVE_bgr555_to_rgb565 -DHAVE_bgr888_to_x
   SOURCES_ASM += $(CORE_DIR)/gte_neon.S \

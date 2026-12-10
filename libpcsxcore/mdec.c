@@ -77,6 +77,8 @@ static void printmatrixu8(u8 *m) {
 }
 #endif
 
+#ifndef MDEC_ARM_ASM
+
 static inline void fillcol(int *blk, int val) {
 	blk[0 * DSIZE] = blk[1 * DSIZE] = blk[2 * DSIZE] = blk[3 * DSIZE]
 		= blk[4 * DSIZE] = blk[5 * DSIZE] = blk[6 * DSIZE] = blk[7 * DSIZE] = val;
@@ -207,6 +209,8 @@ static void idct(int *block,int used_col) {
 	}
 }
 
+#endif // !MDEC_ARM_ASM
+
 // mdec0: command register
 #define MDEC0_STP			0x02000000
 #define MDEC0_RGB24			0x08000000
@@ -270,6 +274,16 @@ static void iqtab_init(int *iqtab, const unsigned char *iq_y) {
 
 #define	MDEC_END_OF_DATA	0xfe00
 
+#ifdef MDEC_ARM_ASM
+// libpcsxcore/mdec_arm.S
+const u16 *mdec_rl2blk_arm(int *blk, const u16 *rl, const int *iq_uv, const int *iq_y);
+void mdec_yuv2rgb24_arm(const int *blk, u8 *image);
+void mdec_yuv2rgb15_arm(const int *blk, u16 *image, int stp);
+
+static const unsigned short *rl2blk(int *blk, const unsigned short *mdec_rl) {
+	return mdec_rl2blk_arm(blk, mdec_rl, iq_uv, iq_y);
+}
+#else
 static const unsigned short *rl2blk(int *blk, const unsigned short *mdec_rl) {
 	int i, k, q_scale, rl, used_col;
  	int *iqtab;
@@ -310,6 +324,7 @@ static const unsigned short *rl2blk(int *blk, const unsigned short *mdec_rl) {
 	}
 	return mdec_rl;
 }
+#endif
 
 // full scale (JPEG)
 // Y/Cb/Cr[0...255] -> R/G/B[0...255]
@@ -353,22 +368,31 @@ static inline void putlinebw15(u16 *image, int *Yblk) {
 	}
 }
 
+// same as CLAMP_SCALE5(), but expects the rounding and +16 offset to be
+// already added (by CLAMP_SCALE5_BIAS), so it's just usat on ARMv6+
+#define CLAMP_SCALE5_BIAS ((1 << 22) + (16 << 23))
+static inline int clamp_scale5_b(int v)
+{
+	v >>= 23;
+	return v < 0 ? 0 : (v > 31 ? 31 : v);
+}
+
 static inline void putquadrgb15(u16 *image, int *Yblk, int Cr, int Cb) {
 	int Y, R, G, B;
 	int A = (mdec.reg0 & MDEC0_STP) ? 0x8000 : 0;
-	R = MULR(Cr);
-	G = MULG2(Cb, Cr);
-	B = MULB(Cb);
+	R = MULR(Cr) + CLAMP_SCALE5_BIAS;
+	G = MULG2(Cb, Cr) + CLAMP_SCALE5_BIAS;
+	B = MULB(Cb) + CLAMP_SCALE5_BIAS;
 
 	// added transparency
 	Y = MULY(Yblk[0]);
-	image[0] = MAKERGB15(CLAMP_SCALE5(Y + R), CLAMP_SCALE5(Y + G), CLAMP_SCALE5(Y + B), A);
+	image[0] = MAKERGB15(clamp_scale5_b(Y + R), clamp_scale5_b(Y + G), clamp_scale5_b(Y + B), A);
 	Y = MULY(Yblk[1]);
-	image[1] = MAKERGB15(CLAMP_SCALE5(Y + R), CLAMP_SCALE5(Y + G), CLAMP_SCALE5(Y + B), A);
+	image[1] = MAKERGB15(clamp_scale5_b(Y + R), clamp_scale5_b(Y + G), clamp_scale5_b(Y + B), A);
 	Y = MULY(Yblk[8]);
-	image[16] = MAKERGB15(CLAMP_SCALE5(Y + R), CLAMP_SCALE5(Y + G), CLAMP_SCALE5(Y + B), A);
+	image[16] = MAKERGB15(clamp_scale5_b(Y + R), clamp_scale5_b(Y + G), clamp_scale5_b(Y + B), A);
 	Y = MULY(Yblk[9]);
-	image[17] = MAKERGB15(CLAMP_SCALE5(Y + R), CLAMP_SCALE5(Y + G), CLAMP_SCALE5(Y + B), A);
+	image[17] = MAKERGB15(clamp_scale5_b(Y + R), clamp_scale5_b(Y + G), clamp_scale5_b(Y + B), A);
 }
 
 static inline void yuv2rgb15(int *blk, unsigned short *image) {
@@ -377,6 +401,13 @@ static inline void yuv2rgb15(int *blk, unsigned short *image) {
 	int *Crblk = blk;
 	int *Cbblk = blk + DSIZE2;
 
+#ifdef MDEC_ARM_ASM
+	if (!Config.Mdec) {
+		// image is always 4 byte aligned
+		mdec_yuv2rgb15_arm(blk, image, mdec.reg0 & MDEC0_STP);
+		return;
+	}
+#endif
 	if (!Config.Mdec) {
 		for (y = 0; y < 16; y += 2, Crblk += 4, Cbblk += 4, Yblk += 8, image += 24) {
 			if (y == 8) Yblk += DSIZE2;
@@ -405,29 +436,38 @@ static inline void putlinebw24(u8 * image, int *Yblk) {
 	}
 }
 
+// same as CLAMP_SCALE8(), but expects the rounding and +128 offset to be
+// already added (by CLAMP_SCALE8_BIAS), so it's just usat on ARMv6+
+#define CLAMP_SCALE8_BIAS ((1 << 19) + (128 << 20))
+static inline int clamp_scale8_b(int v)
+{
+	v >>= 20;
+	return v < 0 ? 0 : (v > 255 ? 255 : v);
+}
+
 static inline void putquadrgb24(u8 * image, int *Yblk, int Cr, int Cb) {
 	int Y, R, G, B;
 
-	R = MULR(Cr);
-	G = MULG2(Cb,Cr);
-	B = MULB(Cb);
+	R = MULR(Cr) + CLAMP_SCALE8_BIAS;
+	G = MULG2(Cb,Cr) + CLAMP_SCALE8_BIAS;
+	B = MULB(Cb) + CLAMP_SCALE8_BIAS;
 
 	Y = MULY(Yblk[0]);
-	image[0 * 3 + 0] = CLAMP_SCALE8(Y + R);
-	image[0 * 3 + 1] = CLAMP_SCALE8(Y + G);
-	image[0 * 3 + 2] = CLAMP_SCALE8(Y + B);
+	image[0 * 3 + 0] = clamp_scale8_b(Y + R);
+	image[0 * 3 + 1] = clamp_scale8_b(Y + G);
+	image[0 * 3 + 2] = clamp_scale8_b(Y + B);
 	Y = MULY(Yblk[1]);
-	image[1 * 3 + 0] = CLAMP_SCALE8(Y + R);
-	image[1 * 3 + 1] = CLAMP_SCALE8(Y + G);
-	image[1 * 3 + 2] = CLAMP_SCALE8(Y + B);
+	image[1 * 3 + 0] = clamp_scale8_b(Y + R);
+	image[1 * 3 + 1] = clamp_scale8_b(Y + G);
+	image[1 * 3 + 2] = clamp_scale8_b(Y + B);
 	Y = MULY(Yblk[8]);
-	image[16 * 3 + 0] = CLAMP_SCALE8(Y + R);
-	image[16 * 3 + 1] = CLAMP_SCALE8(Y + G);
-	image[16 * 3 + 2] = CLAMP_SCALE8(Y + B);
+	image[16 * 3 + 0] = clamp_scale8_b(Y + R);
+	image[16 * 3 + 1] = clamp_scale8_b(Y + G);
+	image[16 * 3 + 2] = clamp_scale8_b(Y + B);
 	Y = MULY(Yblk[9]);
-	image[17 * 3 + 0] = CLAMP_SCALE8(Y + R);
-	image[17 * 3 + 1] = CLAMP_SCALE8(Y + G);
-	image[17 * 3 + 2] = CLAMP_SCALE8(Y + B);
+	image[17 * 3 + 0] = clamp_scale8_b(Y + R);
+	image[17 * 3 + 1] = clamp_scale8_b(Y + G);
+	image[17 * 3 + 2] = clamp_scale8_b(Y + B);
 }
 
 static void yuv2rgb24(int *blk, u8 *image) {
@@ -436,6 +476,12 @@ static void yuv2rgb24(int *blk, u8 *image) {
 	int *Crblk = blk;
 	int *Cbblk = blk + DSIZE2;
 
+#ifdef MDEC_ARM_ASM
+	if (!Config.Mdec) {
+		mdec_yuv2rgb24_arm(blk, image);
+		return;
+	}
+#endif
 	if (!Config.Mdec) {
 		for (y = 0; y < 16; y += 2, Crblk += 4, Cbblk += 4, Yblk += 8, image += 8 * 3 * 3) {
 			if (y == 8) Yblk += DSIZE2;
