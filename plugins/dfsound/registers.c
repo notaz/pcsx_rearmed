@@ -220,13 +220,13 @@ void CALLBACK SPUwriteRegister(unsigned long reg, unsigned short val,
       spu.last_keyon_cycles = cycles;
       do_samples_if_needed(cycles, 0, 2);
       SoundOn(0,16,val);
-      break;
+      goto upd_irq;
     //-------------------------------------------------//
     case H_SPUon2:
       spu.last_keyon_cycles = cycles;
       do_samples_if_needed(cycles, 0, 2);
       SoundOn(16,24,val);
-      break;
+      goto upd_irq;
     //-------------------------------------------------//
     case H_SPUoff1:
       if (cycles - spu.last_keyon_cycles < 786u) {

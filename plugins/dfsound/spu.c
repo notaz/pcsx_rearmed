@@ -125,6 +125,11 @@ static void StartSoundSB(sample_buf *sb)
  memset(sb->decode + 28 - 5, 0, sizeof(sb->decode[0]) * 5);
 }
 
+static unsigned char *new_chan_start_addr(int ch)
+{
+ return spu.spuMemC + ((regAreaGetCh(ch, 6) & ~1) << 3);
+}
+
 static void StartSoundMain(int ch)
 {
  SPUCHAN *s_chan = &spu.s_chan[ch];
@@ -137,7 +142,7 @@ static void StartSoundMain(int ch)
  s_chan->spos = 0;
  s_chan->bStarting = 1;
 
- s_chan->pCurr = spu.spuMemC + ((regAreaGetCh(ch, 6) & ~1) << 3);
+ s_chan->pCurr = new_chan_start_addr(ch);
 
  spu.dwNewChannel&=~(1<<ch);                           // clear new channel bit
  spu.dwChannelDead&=~(1<<ch);
@@ -173,15 +178,18 @@ INLINE int interp_cubic_get(const short * __restrict__ sb, int sbpos, int spos)
  int xd = (spos >> 1) + 1;
  int fa;
 
+ // the products can overflow on extreme input, wrap them without UB
+ #define wmul(a, b) (int)((unsigned int)(a) * (unsigned int)(b))
  fa  = gval(3) - 3*gval(2) + 3*gval(1) - gval(0);
- fa *= (xd - (2<<15)) / 6;
+ fa = wmul(fa, (xd - (2<<15)) / 6);
  fa >>= 15;
  fa += gval(2) - gval(1) - gval(1) + gval(0);
- fa *= (xd - (1<<15)) >> 1;
+ fa = wmul(fa, (xd - (1<<15)) >> 1);
  fa >>= 15;
  fa += gval(1) - gval(0);
- fa *= xd;
+ fa = wmul(fa, xd);
  fa >>= 15;
+ #undef wmul
  fa = fa + gval(0);
  return fa;
 #undef gval
@@ -314,18 +322,28 @@ static int skip_block(int ch)
 static void scan_for_irq(int ch, unsigned int *upd_samples)
 {
  SPUCHAN *s_chan = &spu.s_chan[ch];
- int pos, sinc, sinc_inv, end;
+ int pos, spos, sbpos, sinc, sinc_inv, end;
  unsigned char *block;
  int flags;
 
- block = s_chan->pCurr;
- pos = s_chan->spos;
+ if (spu.dwNewChannel & (1 << ch)) {
+  // keyed on, will start like in StartSoundMain()
+  block = new_chan_start_addr(ch);
+  spos = 0;
+  sbpos = 27;
+ }
+ else {
+  block = s_chan->pCurr;
+  spos = s_chan->spos;
+  sbpos = s_chan->iSBPos;
+  if (s_chan->prevflags & 1)                // 1: stop/loop
+   block = s_chan->pLoop;
+ }
+ pos = spos;
  sinc = s_chan->sinc;
  end = pos + *upd_samples * sinc;
- if (s_chan->prevflags & 1)                 // 1: stop/loop
-  block = s_chan->pLoop;
 
- pos += (28 - s_chan->iSBPos) << 16;
+ pos += (28 - sbpos) << 16;
  while (pos < end)
  {
   if (block == spu.pSpuIrq)
@@ -344,7 +362,7 @@ static void scan_for_irq(int ch, unsigned int *upd_samples)
   if (sinc_inv == 0)
    sinc_inv = s_chan->sinc_inv = (0x80000000u / (uint32_t)sinc) << 1;
 
-  pos -= s_chan->spos;
+  pos -= spos;
   *upd_samples = (((uint64_t)pos * sinc_inv) >> 32) + 1;
   //xprintf("ch%02d: irq sched: %3d %03d\n",
   // ch, *upd_samples, *upd_samples * 60 * 263 / 44100);
@@ -1149,9 +1167,12 @@ void schedule_next_irq(void)
 
  for (ch = 0; ch < MAXCHAN; ch++)
  {
-  if (spu.dwChannelDead & (1 << ch))
+  unsigned char *pos = spu.s_chan[ch].pCurr;
+  if (spu.dwNewChannel & (1 << ch))
+   pos = new_chan_start_addr(ch);
+  else if (spu.dwChannelDead & (1 << ch))
    continue;
-  if ((unsigned long)(spu.pSpuIrq - spu.s_chan[ch].pCurr) > IRQ_NEAR_BLOCKS * 16
+  if ((unsigned long)(spu.pSpuIrq - pos) > IRQ_NEAR_BLOCKS * 16
     && (unsigned long)(spu.pSpuIrq - spu.s_chan[ch].pLoop) > IRQ_NEAR_BLOCKS * 16)
    continue;
   if (spu.s_chan[ch].sinc == 0)
