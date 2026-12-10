@@ -323,6 +323,216 @@ FUNCTION(interp_loop_simple_arm): @ (int *dst, const short *buf, int pos, int si
     bgt         1b
     ldmfd       sp!, {r4-r11,pc}
 
+
+@ rd = ssat16(rd >> sh), t: temp (pre-ARMv6 only)
+.macro ssat16_asr rd sh t
+#ifdef HAVE_ARMV6
+.if \sh
+    ssat        \rd, #16, \rd, asr #\sh
+.else
+    ssat        \rd, #16, \rd
+.endif
+#else
+.if \sh
+    mov         \rd, \rd, asr #\sh
+.endif
+    mov         \t, \rd, asr #15
+    teq         \t, \rd, asr #31
+    movne       \rd, \rd, asr #31
+    eorne       \rd, \rd, #0x7f00
+    eorne       \rd, \rd, #0x00ff
+#endif
+.endm
+
+@ reverb.c MixREVERB() inner loop, n steps without any buffer wraps
+@ ctx: vLIN | vRIN << 16, vWALL, vIIR, vCOMB1 | vCOMB2 << 16,
+@  vCOMB3 | vCOMB4 << 16, vAPF1 | vAPF2 << 16, VolLeft, VolRight,
+@  28 byte offsets from p (order of enum RO_*)
+@ ctx is copied to the stack. The coefficient regs are reloaded per phase
+@ to have more regs for scheduling. The buffer accesses are in the same
+@ order as in the C code (they may alias).
+#define S_VLR     0
+#define S_C12     12
+#define S_C34     16
+#define S_VOLL    24
+#define S_VOLR    28
+#define S_D(i)    (32 + (i) * 4)
+#define S_CNT     144
+#define S_RVB     148
+#define S_SUM     152
+#define S_FRAME   156
+FUNCTION(reverb_run_arm): @ (const u8 *p, int n, int *SSumLR, const int *RVB, const int *ctx)
+    stmfd       sp!, {r4-r11,lr}
+    ldr         r12, [sp, #9*4]        @ ctx
+    sub         sp, sp, #S_FRAME
+    str         r1, [sp, #S_CNT]
+    str         r2, [sp, #S_SUM]
+    str         r3, [sp, #S_RVB]
+    mov         lr, sp
+    mov         r11, #36/4
+0:
+    ldmia       r12!, {r4-r7}
+    subs        r11, r11, #1
+    stmia       lr!, {r4-r7}
+    bgt         0b
+    ldmia       sp, {r4,r8,r9}         @ vLIN|vRIN, vWALL, vIIR
+
+1:
+    @ same/diff side reflection, r4 vLIN|vRIN, r8 vWALL, r9 vIIR
+    ldr         r1, [sp, #S_D(0)]      @ mLSAME - 1
+    ldr         r2, [sp, #S_D(1)]
+    ldr         r3, [sp, #S_D(2)]
+    ldr         r5, [sp, #S_D(3)]
+    ldr         r12, [sp, #S_RVB]
+    ldr         r6, [sp, #S_D(4)]      @ dLSAME
+    ldrsh       r1, [r0, r1]
+    ldrsh       r2, [r0, r2]
+    ldrsh       r3, [r0, r3]
+    ldrsh       r5, [r0, r5]
+    ldr         r7, [sp, #S_D(5)]
+    ldr         r10, [r12], #16
+    ldr         r11, [r12, #-12]
+    ldrsh       r6, [r0, r6]
+    str         r12, [sp, #S_RVB]
+    ldr         r12, [sp, #S_D(6)]
+    ldrsh       r7, [r0, r7]
+    ssat16_asr  r10, 0, lr
+    ssat16_asr  r11, 0, lr
+    ldr         lr, [sp, #S_D(7)]
+    smulbb      r10, r10, r4           @ Lin
+    smulbt      r11, r11, r4           @ Rin
+    ldrsh       r12, [r0, r12]
+    mov         r1, r1, lsl #14
+    ldrsh       lr, [r0, lr]
+    mov         r2, r2, lsl #14
+    smlabb      r6, r6, r8, r10        @ Lin + dLSAME * vWALL
+    smlabb      r7, r7, r8, r11
+    mov         r3, r3, lsl #14
+    mov         r5, r5, lsl #14
+    smlabb      r12, r12, r8, r10
+    smlabb      lr, lr, r8, r11
+    sub         r6, r6, r1
+    sub         r7, r7, r2
+    sub         r12, r12, r3
+    sub         lr, lr, r5
+    mov         r6, r6, asr #15
+    mov         r7, r7, asr #15
+    mov         r12, r12, asr #15
+    mov         lr, lr, asr #15
+    mla         r1, r6, r9, r1         @ lsame
+    mla         r2, r7, r9, r2         @ rsame
+    ldr         r6, [sp, #S_D(8)]      @ mLSAME
+    ldr         r7, [sp, #S_D(9)]
+    mla         r3, r12, r9, r3        @ ldiff
+    mla         r5, lr, r9, r5         @ rdiff
+    ldr         r10, [sp, #S_D(10)]
+    ldr         r11, [sp, #S_D(11)]
+    ssat16_asr  r1, 14, lr
+    ssat16_asr  r2, 14, lr
+    ldr         r4, [sp, #S_D(12)]     @ mLCOMB1
+    ldr         r8, [sp, #S_D(13)]
+    ssat16_asr  r3, 14, lr
+    ssat16_asr  r5, 14, lr
+    ldr         r9, [sp, #S_D(14)]
+    ldr         r12, [sp, #S_D(15)]
+    strh        r1, [r0, r6]
+    strh        r2, [r0, r7]
+    strh        r3, [r0, r10]
+    strh        r5, [r0, r11]
+
+    @ comb, r5 vCOMB1|2, r6 vCOMB3|4, r7 vAPF1|2
+    ldr         r1, [sp, #S_D(16)]     @ mRCOMB1
+    ldr         r2, [sp, #S_D(17)]
+    ldrsh       r4, [r0, r4]
+    ldrsh       r8, [r0, r8]
+    ldr         r3, [sp, #S_D(18)]
+    ldr         lr, [sp, #S_D(19)]
+    ldrsh       r9, [r0, r9]
+    ldrsh       r12, [r0, r12]
+    ldr         r5, [sp, #S_C12]
+    ldrsh       r1, [r0, r1]
+    ldrsh       r2, [r0, r2]
+    ldrd        r6, r7, [sp, #S_C34]
+    ldrsh       r3, [r0, r3]
+    ldrsh       lr, [r0, lr]
+    smulbb      r4, r4, r5
+    smulbb      r1, r1, r5
+    smlabt      r4, r8, r5, r4
+    smlabt      r1, r2, r5, r1
+    smlabb      r4, r9, r6, r4
+    smlabb      r1, r3, r6, r1
+    ldr         r8, [sp, #S_D(20)]     @ mLAPF1 - dAPF1
+    ldr         r9, [sp, #S_D(21)]
+    smlabt      r4, r12, r6, r4        @ Lout
+    smlabt      r1, lr, r6, r1         @ Rout
+    ldr         r12, [sp, #S_D(22)]    @ mLAPF1
+    ldr         lr, [sp, #S_D(23)]
+
+    @ all-pass 1
+    ldrsh       r10, [r0, r8]
+    ldrsh       r11, [r0, r9]
+    ldr         r2, [sp, #S_D(24)]     @ mLAPF2 - dAPF2
+    ldr         r3, [sp, #S_D(25)]
+    smulbb      r10, r10, r7
+    smulbb      r11, r11, r7
+    ldr         r5, [sp, #S_D(26)]     @ mLAPF2
+    ldr         r6, [sp, #S_D(27)]
+    sub         r4, r4, r10
+    sub         r1, r1, r11
+    ssat16_asr  r4, 14, r10
+    ssat16_asr  r1, 14, r10
+    strh        r4, [r0, r12]
+    strh        r1, [r0, lr]
+    ldrsh       r10, [r0, r8]
+    ldrsh       r11, [r0, r9]
+    ldr         r12, [sp, #S_VOLL]
+    ldr         lr, [sp, #S_VOLR]
+    mov         r10, r10, lsl #14
+    mov         r11, r11, lsl #14
+    smlabb      r4, r4, r7, r10
+    smlabb      r1, r1, r7, r11
+
+    @ all-pass 2
+    ldrsh       r10, [r0, r2]
+    ldrsh       r11, [r0, r3]
+    ldr         r8, [sp, #S_SUM]
+    smulbt      r10, r10, r7
+    smulbt      r11, r11, r7
+    sub         r4, r4, r10
+    sub         r1, r1, r11
+    ssat16_asr  r4, 14, r10
+    ssat16_asr  r1, 14, r10
+    strh        r4, [r0, r5]
+    strh        r1, [r0, r6]
+    ldrsh       r10, [r0, r2]
+    ldrsh       r11, [r0, r3]
+    ldmia       r8, {r2,r3,r5,r6}      @ SSumLR
+    mov         r10, r10, lsl #14
+    mov         r11, r11, lsl #14
+    smlabt      r4, r4, r7, r10
+    smlabt      r1, r1, r7, r11
+
+    @ output
+    add         r0, r0, #2
+    mov         r4, r4, asr #14
+    mov         r1, r1, asr #14
+    mul         r4, r12, r4
+    mul         r1, lr, r1
+    ldr         r9, [sp, #S_CNT]
+    add         r2, r2, r4, asr #15
+    add         r3, r3, r1, asr #15
+    add         r5, r5, r4, asr #15
+    add         r6, r6, r1, asr #15
+    stmia       r8!, {r2,r3,r5,r6}
+    subs        r9, r9, #1
+    str         r8, [sp, #S_SUM]
+    str         r9, [sp, #S_CNT]
+    ldmia       sp, {r4,r8,r9}         @ vLIN|vRIN, vWALL, vIIR
+    bgt         1b
+
+    add         sp, sp, #S_FRAME
+    ldmfd       sp!, {r4-r11,pc}
+
 #endif /* HAVE_ARMV5 */
 
 #ifdef __ELF__
