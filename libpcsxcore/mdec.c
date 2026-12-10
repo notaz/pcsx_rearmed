@@ -724,7 +724,7 @@ int mdecFreeze(void *f, int Mode) {
 	gzfreeze(&v, sizeof(v));
 	mdec.block_buffer_pos = 0;
 	if (v && v < sizeof(mdec.block_buffer))
-		mdec.block_buffer_pos = mdec.block_buffer;
+		mdec.block_buffer_pos = mdec.block_buffer + v;
 
 	gzfreeze(&mdec.block_buffer, sizeof(mdec.block_buffer));
 	gzfreeze(&mdec.pending_dma1, sizeof(mdec.pending_dma1));
