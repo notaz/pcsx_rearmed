@@ -16,6 +16,7 @@
 ptr_ChanBuf:   .word ESYM(ChanBuf)
 #endif
 
+.syntax unified
 .text
 .align 2
 
@@ -123,7 +124,7 @@ FUNCTION(mix_chan): @ (int *SSumLR, int count, int lv, int rv)
     blt         mc_finish
     stmia       r2!, {r6-r8,lr}
     bgt         0b
-    ldmeqfd     sp!, {r4-r8,pc}
+    ldmfdeq     sp!, {r4-r8,pc}
 
 mc_finish:
     stmia       r2!, {r6,r7}
@@ -153,6 +154,176 @@ FUNCTION(mix_chan_rvb): @ (int *SSumLR, int count, int lv, int rv, int *rvb)
     ldmfd       sp!, {r4-r8,pc}
 
 #endif
+
+#if defined(HAVE_ARMV5)
+
+@ rd = ssat(rd, 16), t is trashed (pre-ARMv6: lr must be 0x7fff)
+.macro ssat16_ rd t
+#ifdef HAVE_ARMV6
+    ssat        \rd, #16, \rd
+#else
+    mov         \t, \rd, asr #15
+    teq         \t, \rd, asr #31
+    eorne       \rd, lr, \rd, asr #31
+#endif
+.endm
+
+@ adpcm: x[i] = ssat16((nibble << 12 >> shift) + (x[i-1] * f0 >> 6) + (x[i-2] * f1 >> 6))
+@ the (x * f) >> 6 terms are smlawb with f << 10, which is exact.
+@ Only x[i-1] -> smlawb -> ssat -> x[i] is serial, so the nibble and the
+@ x[i-2] term (A) of the next sample are computed while waiting for it.
+@ regs: r0 buf + 2 (out), r1 src, r2 f0 << 10, r3 shift + 16, r4 r5 x,
+@ r6 r7 bytes, r8 A, r9 temp, r10 count, r12 f1 << 10, lr 0x7fff (pre-ARMv6)
+
+@ 2 samples from byte bc (A of its low nibble already in r8), bn gets the
+@ next byte, after this r8 has the A of the next byte's low nibble
+@ (last: no next byte)
+.macro adpcm_byte bc bn last=0
+    smlawb      r5, r2, r4, r8         @ lo: x[i-1] in r4
+.if !\last
+    ldrb        \bn, [r1], #1
+.endif
+    and         r9, \bc, #0xf0
+    mov         r9, r9, lsl #24
+    mov         r9, r9, asr r3
+    smlawb      r8, r12, r4, r9        @ A for hi
+    ssat16_     r5, r9
+    strh        r5, [r0], #2
+    smlawb      r4, r2, r5, r8         @ hi
+.if !\last
+    mov         r9, \bn, lsl #28
+    mov         r9, r9, asr r3
+    smlawb      r8, r12, r5, r9        @ A for the next lo
+.endif
+    ssat16_     r4, r9
+    strh        r4, [r0], #2
+.endm
+
+@ like spu.c decode_block_data(): 28 samples from 14 bytes to buf[2..29],
+@ the history (2 previous samples) is buf[0], buf[1]
+FUNCTION(decode_block_data_arm): @ (short *buf, const u8 *src, int predict_nr, int shift_factor)
+    stmfd       sp!, {r4-r10,lr}
+    cmp         r2, #4
+    movhi       r2, #0                 @ filters 5-15: all 0 like filter 0
+    adr         r12, adpcm_coefs
+    ldr         r12, [r12, r2, lsl #2]
+    ldrb        r6, [r1], #1
+    ldrsh       r5, [r0], #2           @ x[i-2] = buf[0]
+    ldrsh       r4, [r0], #2           @ x[i-1] = buf[1]
+    mov         r2, r12, lsl #16
+    mov         r12, r12, asr #16
+    add         r3, r3, #16
+    mov         r2, r2, asr #6         @ f0 << 10
+    mov         r12, r12, lsl #10      @ f1 << 10
+#ifndef HAVE_ARMV6
+    mov         lr, #0x7f00
+    orr         lr, lr, #0xff
+#endif
+    mov         r9, r6, lsl #28
+    mov         r9, r9, asr r3
+    smlawb      r8, r12, r5, r9        @ A for the first lo
+    mov         r10, #6
+0:
+    adpcm_byte  r6, r7
+    adpcm_byte  r7, r6
+    subs        r10, r10, #1
+    bne         0b
+    adpcm_byte  r6, r7
+    adpcm_byte  r7, r6, 1
+    ldmfd       sp!, {r4-r10,pc}
+
+@ f1 << 16 | f0, one cache line
+.align 5
+adpcm_coefs:
+    .word       0, 60, (-52 << 16) | 115, (-55 << 16) | 98, (-60 << 16) | 122
+
+@ dst[i] = buf[pos >> 16], pos += sinc
+FUNCTION(interp_loop_none_arm): @ (int *dst, const short *buf, int pos, int sinc, int n)
+    ldr         r12, [sp]
+    stmfd       sp!, {r4-r6,lr}
+    tst         r12, #1
+    beq         1f
+    mov         lr, r2, lsr #16
+    add         lr, r1, lr, lsl #1
+    add         r2, r2, r3
+    ldrsh       r4, [lr]
+    subs        r12, r12, #1
+    str         r4, [r0], #4
+    popeq       {r4-r6,pc}
+1:
+    add         r4, r2, r3
+    mov         lr, r2, lsr #16
+    mov         r6, r4, lsr #16
+    add         lr, r1, lr, lsl #1
+    add         r6, r1, r6, lsl #1
+    add         r2, r4, r3
+    ldrsh       r5, [lr]
+    ldrsh       r6, [r6]
+    subs        r12, r12, #2
+    stmia       r0!, {r5,r6}
+    bgt         1b
+    ldmfd       sp!, {r4-r6,pc}
+
+@ rd = rs & 0xffff (rs < 1 << 25)
+.macro low16 rd rs
+#ifdef HAVE_ARMV6
+    uxth        \rd, \rs
+#else
+    bic         \rd, \rs, #0x00ff0000
+    bic         \rd, \rd, #0x01000000
+#endif
+.endm
+
+@ dst[i] = (buf[j-2] * (0x10000 - w) + buf[j-1] * w) >> 16, j = pos >> 16,
+@ w = pos & 0xffff, pos += sinc
+@ computed as (a << 16 + (b - a) * w) >> 16, which can overflow in the
+@ middle, but the final value fits in 32 bits, so it's exact (mod 2^32)
+FUNCTION(interp_loop_simple_arm): @ (int *dst, const short *buf, int pos, int sinc, int n)
+    ldr         r12, [sp]
+    stmfd       sp!, {r4-r11,lr}
+    sub         r1, r1, #4             @ buf - 2
+    tst         r12, #1
+    beq         1f
+    mov         r4, r2, lsr #16
+    add         r4, r1, r4, lsl #1
+    ldrsh       r7, [r4]
+    ldrsh       r8, [r4, #2]
+    low16       r9, r2
+    add         r2, r2, r3
+    sub         r8, r8, r7
+    mov         r7, r7, lsl #16
+    mla         r7, r8, r9, r7
+    subs        r12, r12, #1
+    mov         r7, r7, asr #16
+    str         r7, [r0], #4
+    popeq       {r4-r11,pc}
+1:
+    mov         r4, r2, lsr #16
+    add         r6, r2, r3             @ pos for the 2nd sample
+    add         r4, r1, r4, lsl #1
+    mov         r5, r6, lsr #16
+    ldrsh       r7, [r4]               @ a0
+    add         r5, r1, r5, lsl #1
+    ldrsh       r8, [r4, #2]           @ b0
+    low16       r9, r2
+    ldrsh       r10, [r5]              @ a1
+    ldrsh       r11, [r5, #2]          @ b1
+    sub         r8, r8, r7
+    mov         r7, r7, lsl #16
+    mla         r7, r8, r9, r7
+    low16       r9, r6
+    sub         r11, r11, r10
+    mov         r10, r10, lsl #16
+    mla         r10, r11, r9, r10
+    add         r2, r6, r3
+    mov         r7, r7, asr #16
+    mov         r10, r10, asr #16
+    subs        r12, r12, #2
+    stmia       r0!, {r7,r10}
+    bgt         1b
+    ldmfd       sp!, {r4-r11,pc}
+
+#endif /* HAVE_ARMV5 */
 
 #ifdef __ELF__
 .section .note.GNU-stack,"",%progbits
