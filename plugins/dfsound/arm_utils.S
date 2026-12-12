@@ -36,19 +36,19 @@ ptr_ChanBuf:   .word ESYM(ChanBuf)
 #ifdef __ARM_NEON__
 
 FUNCTION(mix_chan): @ (int *SSumLR, int count, int lv, int rv)
-    vmov.32     d14[0], r2
-    vmov.32     d14[1], r3             @ multipliers
+    vmov.32     d30[0], r2
+    vmov.32     d30[1], r3             @ multipliers
     mov         r2, r0
     load_varadr r0, ChanBuf
 0:
     vldmia      r0!, {d0-d1}
     vldmia      r2, {d2-d5}
-    vmul.s32    d10, d14, d0[0]
-    vmul.s32    d11, d14, d0[1]
-    vmul.s32    d12, d14, d1[0]
-    vmul.s32    d13, d14, d1[1]
-    vsra.s32    q1, q5, #14
-    vsra.s32    q2, q6, #14
+    vmul.s32    d20, d30, d0[0]
+    vmul.s32    d21, d30, d0[1]
+    vmul.s32    d22, d30, d1[0]
+    vmul.s32    d23, d30, d1[1]
+    vsra.s32    q1, q10, #14
+    vsra.s32    q2, q11, #14
     subs        r1, #4
     blt         mc_finish
     vstmia      r2!, {d2-d5}
@@ -66,40 +66,40 @@ mc_finish:
 
 
 FUNCTION(mix_chan_rvb): @ (int *SSumLR, int count, int lv, int rv, int *rvb)
-    vmov.32     d14[0], r2
-    vmov.32     d14[1], r3             @ multipliers
+    vmov.32     d30[0], r2
+    vmov.32     d30[1], r3             @ multipliers
     mov         r2, r0
     load_varadr r0, ChanBuf
     ldr         r3, [sp]               @ rvb
 0:
     vldmia      r0!, {d0-d1}
     vldmia      r2, {d2-d5}
-    vldmia      r3, {d6-d9}
-    vmul.s32    d10, d14, d0[0]
-    vmul.s32    d11, d14, d0[1]
-    vmul.s32    d12, d14, d1[0]
-    vmul.s32    d13, d14, d1[1]
-    vsra.s32    q1, q5, #14
-    vsra.s32    q2, q6, #14
-    vsra.s32    q3, q5, #14
-    vsra.s32    q4, q6, #14
+    vldmia      r3, {d24-d27}
+    vmul.s32    d20, d30, d0[0]
+    vmul.s32    d21, d30, d0[1]
+    vmul.s32    d22, d30, d1[0]
+    vmul.s32    d23, d30, d1[1]
+    vsra.s32    q1, q10, #14
+    vsra.s32    q2, q11, #14
+    vsra.s32    q12, q10, #14
+    vsra.s32    q13, q11, #14
     subs        r1, #4
     blt         mcr_finish
     vstmia      r2!, {d2-d5}
-    vstmia      r3!, {d6-d9}
+    vstmia      r3!, {d24-d27}
     bgt         0b
     nop
     bxeq        lr
 
 mcr_finish:
     vstmia      r2!, {d2}
-    vstmia      r3!, {d6}
+    vstmia      r3!, {d24}
     cmp         r1, #-2
     vstmiage    r2!, {d3}
-    vstmiage    r3!, {d7}
+    vstmiage    r3!, {d25}
     cmp         r1, #-1
     vstmiage    r2!, {d4}
-    vstmiage    r3!, {d8}
+    vstmiage    r3!, {d26}
     bx          lr
 
 #elif defined(HAVE_ARMV5)

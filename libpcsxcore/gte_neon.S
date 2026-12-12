@@ -263,17 +263,17 @@ FUNCTION(gteRTPT_sf1lm0_neon): @ r0=CP2 (d,c),
                                usat    r4, #16, r1    @ SZ1
     vmovl.s16   q3, d4         @ expand gteIR|12 v0 v1
                                ssat    r7, #16, r1    @ ir3 v0
-    vmovl.s16   q4, d5         @ expand gteIR|12 v2
+    vmovl.s16   q8, d5         @ expand gteIR|12 v2
     add         r12, r0, #4*12
     vst1.32     d4, [r12, :64] @ save gteIR|12 v0 v1 to SXY0, arm will fix it later
-    vceq.i32    q5, q0, q3
-    vceq.i32    d12, d2, d8
+    vceq.i32    q9, q0, q3
+    vceq.i32    d20, d2, d16
     add         r12, r0, #4*9
-    vst1.32     d8, [r12]      @ save gteIR|12 v2
-    vand        d10, d11
-    vand        d10, d12
-    vmvn        d10, d10       @ ~0 if gteIR|12 != gteMAC|12
-    vst1.32     d10, [sp]
+    vst1.32     d16, [r12]     @ save gteIR|12 v2
+    vand        d18, d19
+    vand        d18, d20
+    vmvn        d18, d18       @ ~0 if gteIR|12 != gteMAC|12
+    vst1.32     d18, [sp]
 
     ssat        r8, #16, r2          @ ir3 v1
     ssat        r10,#16, r3          @ ir3 v2
