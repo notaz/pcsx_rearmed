@@ -3154,6 +3154,21 @@ static int get_ro_reg(const struct regstat *i_regs, int host_tempreg_free)
   return r;
 }
 
+// can the scratchpad's host address be added with a single insn?
+// (else the access will go the slower stub path)
+static int scratchpad_fastpath_ok(void)
+{
+  uintptr_t h = (uintptr_t)psxRegs.ptrs.psxH;
+#if defined(__arm__)
+  u_int dummy;
+  return genimm(h, &dummy);
+#elif defined(__aarch64__)
+  return h < 0x1000000 && !(h & 0xfff);
+#else
+  return 0;
+#endif
+}
+
 static void *emit_fastpath_cmp_jump(struct compile_state *st, int i,
   const struct regstat *i_regs, int addr, int *offset_reg,
   int *addr_reg_override, int ccadj_)
@@ -3210,6 +3225,15 @@ static void *emit_fastpath_cmp_jump(struct compile_state *st, int i,
       host_tempreg_release();
       jaddr=out;
       emit_jc(0);
+    }
+    else if (scratchpad_fastpath_ok()) {
+      host_tempreg_acquire();
+      emit_xorimm(addr,0x1f800000,HOST_TEMPREG);
+      emit_cmpimm(HOST_TEMPREG,0x1000);
+      jaddr=out;
+      emit_jc(0);
+      emit_addimm_ptr(HOST_TEMPREG, (uintptr_t)psxRegs.ptrs.psxH, HOST_TEMPREG);
+      addr=*addr_reg_override=HOST_TEMPREG;
     }
     else {
       // do the usual RAM check, jump will go to the right handler
