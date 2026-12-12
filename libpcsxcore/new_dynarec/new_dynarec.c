@@ -5869,17 +5869,30 @@ static void rjump_assemble(struct compile_state *st, int i, const struct regstat
 
 static void vsync_hack_assemble(int i, int ld_ofs, int cc)
 {
+  signed char regmap[HOST_REGS];
   int sp = get_reg(branch_regs[i].regmap, 29);
   int ro = get_reg(branch_regs[i].regmap, ROREG);
-  int tmp = get_reg_temp(branch_regs[i].regmap);
   int cycles = CLOCK_ADJUST(9+5) * 16;
   void *t_exit[3], *loop_target, *t_loop_break;
-  int j;
+  int j, tmp;
+
+  // sp and ram_offset may not be allocated if the loop is split over
+  // blocks, load them to temp regs then (not dirty if not allocated)
+  memcpy(regmap, branch_regs[i].regmap, sizeof(regmap));
+  if (sp < 0 && (sp = get_reg_temp(regmap)) >= 0)
+    regmap[sp] = 29;
+  if (ram_offset && ro < 0 && (ro = get_reg_temp(regmap)) >= 0)
+    regmap[ro] = ROREG;
+  tmp = get_reg_temp(regmap);
   if (sp < 0 || (ram_offset && ro < 0) || tmp < 0) {
     //printf("vsync hack r %d %d %d\n", sp, ro, tmp);
     return;
   }
   assem_debug("; vsync hack\n");
+  if (get_reg(branch_regs[i].regmap, 29) < 0)
+    emit_loadreg(29, sp);
+  if (ro >= 0 && get_reg(branch_regs[i].regmap, ROREG) < 0)
+    emit_loadreg(ROREG, ro);
   host_tempreg_acquire();
   emit_cmpimm(cc, -cycles);
   t_exit[0] = out;
@@ -6999,46 +7012,61 @@ static void force_intcall(int i)
   cinfo[i].ba = -1;
 }
 
-static noinline void do_vsync(struct compile_state *st, int i, u32 addr)
+static u32 ram_word(u32 a)
 {
-  // lui a0, x; addiu a0, x; jal puts
-  char *str = NULL;
-  int j, t, jals_cnt = 0;
+  return *(u32 *)((char *)psxRegs.ptrs.psxM + (a & 0x1ffffc));
+}
 
-  str = (char *)psxRegs.ptrs.psxM + (addr & 0x1fffff);
-  if (!str || strncmp(str, "VSync: timeout", 14))
+// PsyQ VSync() timeout loop:
+//  t: lw   x, d(sp)
+//     nop
+//     addiu x, x, -1   (or at t+12 in some compiler variant)
+//     sw   x, d(sp)
+//     ...  lui a0, "VSync: timeout"; addiu a0; jal puts (or jal; addiu) ...
+//     lw   y, <vsync counter>
+//     nop
+//     slt  y, y, z
+//  j: bnez y, t
+// The loop is often split over blocks (depending on where execution
+// first entered it), so only the final branch needs to be in this block,
+// the rest is checked in RAM. See also: psxBiosCheckExe()
+static noinline void find_vsync(struct compile_state *st, int j)
+{
+  u32 b = st->start + j*4, t = cinfo[j].ba, a, w, w2, saddr;
+  const char *str;
+
+  if (!is_ram_addr(t) || t >= b || b - t > 64*4
+      || b - t < 8*4)
     return;
-  // jal clearPad, jal clearRCnt; j return; nop
-  for (j = i+1; j < st->slen; j++) {
-    if (dops[j].itype == SHIFTIMM || dops[j].itype == IMM16 || dops[j].itype == ALU)
+  if ((ram_word(b - 12) >> 26) != 0x23           // lw y, counter
+      || (ram_word(b - 4) & 0xfc00003f) != 0x2a) // slt y, y, z
+    return;
+  w = ram_word(t);
+  if ((w >> 21) != ((0x23 << 5) | 29) || (w & 0xffff) >= 1024) // lw x, d(sp)
+    return;
+  w2 = ram_word(t + 8);
+  if ((w2 >> 26) != 0x09) // other compiler: lw x; lw y; nop; addiu z, y, -1
+    w2 = ram_word(t + 12);
+  if ((w2 >> 26) != 0x09 || (w2 & 0xffff) != 0xffff) // addiu x, x, -1
+    return;
+  for (a = t + 4*4; a < b - 12; a += 4) {
+    if ((ram_word(a) & 0xffff0000) != 0x3c040000) // lui a0, hi
       continue;
-    if (dops[j].opcode == 0x03) {
-      jals_cnt++; continue;
-    }
-    break;
+    w2 = ram_word(a + 4);
+    if ((w2 >> 26) == 0x03) // jal puts; addiu in the delay slot
+      w2 = ram_word(a + 8);
+    if ((w2 & 0xffff0000) != 0x24840000) // addiu a0, a0, lo
+      continue;
+    saddr = (ram_word(a) << 16) + (s16)w2;
+    if (!is_ram_addr(saddr))
+      continue;
+    str = (char *)psxRegs.ptrs.psxM + (saddr & 0x1fffff);
+    if (strncmp(str, "VSync: timeout", 14))
+      continue;
+    SysPrintf("vsync @%08x\n", t);
+    vsync_hack = (j << 16) | (w & 0xffff);
+    return;
   }
-  if (j >= st->slen || jals_cnt != 3 || dops[j++].opcode != 0x02)
-    return;
-  for (; j < st->slen; j++)
-    if (dops[j].itype != SHIFTIMM && dops[j].itype != IMM16)
-      break;
-  if (j >= st->slen || dops[j].opcode != 0x23) // lw x, condition
-    return;
-  j += 2;
-  if (dops[j].opcode != 0 || dops[j].opcode2 != 0x2A) // slt x, y
-    return;
-  if (dops[++j].opcode != 0x05) // bnez x, loop
-    return;
-  t = (cinfo[j].ba - st->start) / 4;
-  if (t < 0 || t >= st->slen)
-    return;
-  // lw x, d(sp)
-  if (dops[t].opcode != 0x23 || dops[t].rs1 != 29 || (u32)cinfo[t].imm >= 1024)
-    return;
-  if (dops[t+2].opcode != 0x09 || cinfo[t+2].imm != -1) // addiu x, -1
-    return;
-  SysPrintf("vsync @%08x\n", st->start + t*4);
-  vsync_hack = (j << 16) | (cinfo[t].imm & 0xffff);
 }
 
 static int apply_hacks(struct compile_state *st)
@@ -7058,18 +7086,12 @@ static int apply_hacks(struct compile_state *st)
       SysPrintf("PE2 hack @%08x\n", st->start + (i+3)*4);
       dops[i + 3].itype = NOP;
     }
-    // see also: psxBiosCheckExe()
-    if (i > 4 && is_ram_addr(st->start) &&
-          dops[i].opcode == 0x0f && dops[i].rt1 == 4 &&            // lui
-        ((dops[i+1].opcode == 0x09 && dops[i+2].opcode == 0x03) || // addiu; jal
-         (dops[i+1].opcode == 0x03 && dops[i+2].opcode == 0x09)) &&
-         (dops[i-1].opcode == 0x05 || dops[i-2].opcode == 0x05))
-    {
-      int a = dops[i+1].opcode == 0x09 ? 1 : 2;
-      u32 addr = (cinfo[i].imm << 16) + (signed short)cinfo[i+a].imm;
-      if (dops[i+a].rt1 == 4 && dops[i+a].rs1 == 4 && is_ram_addr(addr))
-        do_vsync(st, i, addr);
-    }
+  }
+  if (is_ram_addr(st->start)) {
+    for (i = 0; i < st->slen && !vsync_hack; i++)
+      if (dops[i].opcode == 0x05 && dops[i].rs2 == 0 // bnez, backwards
+          && cinfo[i].ba < st->start + i*4)
+        find_vsync(st, i);
   }
   if (st->source[0] == 0x3c05edb8 && st->source[1] == 0x34a58320)
   {
