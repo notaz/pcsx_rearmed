@@ -23,6 +23,7 @@
 
 #include "cheat.h"
 #include "ppf.h"
+#include "sio.h"
 
 PcsxConfig Config;
 
@@ -38,6 +39,7 @@ void EmuReset() {
 }
 
 void EmuShutdown() {
+	McdFlush(1);
 	ClearAllCheats();
 	FreeCheatSearchResults();
 	FreeCheatSearchMem();
@@ -49,6 +51,7 @@ void EmuShutdown() {
 
 void EmuUpdate() {
 	ApplyCheats();
+	McdFlush(0);
 
 	// reamed hack
 	{

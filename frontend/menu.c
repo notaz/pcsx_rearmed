@@ -39,6 +39,7 @@
 #include "../libpcsxcore/cdriso.h"
 #include "../libpcsxcore/cheat.h"
 #include "../libpcsxcore/ppf.h"
+#include "../libpcsxcore/sio.h"
 #include "../libpcsxcore/new_dynarec/new_dynarec.h"
 #include "../plugins/dfsound/spu_config.h"
 #include "pcsxr-threads.h"
@@ -2532,6 +2533,7 @@ void menu_loop(void)
 	static int sel = 0;
 
 	menu_leave_emu();
+	McdFlush(1);
 
 	if (config_save_counter == 0) {
 		// assume first run

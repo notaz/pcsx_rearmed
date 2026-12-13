@@ -519,11 +519,11 @@ static int card_buf_io(int is_write, int port, void *buf, u32 size)
 	if (is_write) {
 		memcpy(mcdptr + offset, buf, size);
 		if (port == 0) {
-			SaveMcd(Config.Mcd1, Mcd1Data, offset, size);
+			SaveMcd(1, offset, size);
 			McdFlag[0] &= ~8;
 		}
 		else {
-			SaveMcd(Config.Mcd2, Mcd2Data, offset, size);
+			SaveMcd(2, offset, size);
 			McdFlag[1] &= ~8;
 		}
 	}
@@ -2659,7 +2659,7 @@ static void psxBios_UnDeliverEvent() { // 0x20
 	mips_return(ret);
 }
 
-static void buopen(int mcd, char *ptr, char *cfg)
+static void buopen(int mcd, char *ptr)
 {
 	int i;
 	char *mcd_data = ptr;
@@ -2715,7 +2715,7 @@ static void buopen(int mcd, char *ptr, char *cfg)
 			PSXBIOS_LOG("openC %s %d\n", ptr, nblk);
 			v0 = 1 + mcd;
 			/* just go ahead and resave them all */
-			SaveMcd(cfg, ptr, 128, 128 * 15);
+			SaveMcd(mcd, 128, 128 * 15);
 			McdFlag[mcd - 1] &= ~8;
 			break;
 		}
@@ -2736,11 +2736,11 @@ void psxBios_open() { // 0x32
 
 	if (pa0 != INVALID_PTR) {
 		if (!strncmp(pa0, "bu00", 4)) {
-			buopen(1, Mcd1Data, Config.Mcd1);
+			buopen(1, Mcd1Data);
 		}
 
 		if (!strncmp(pa0, "bu10", 4)) {
-			buopen(2, Mcd2Data, Config.Mcd2);
+			buopen(2, Mcd2Data);
 		}
 	}
 
@@ -3019,7 +3019,7 @@ void psxBios_nextfile() { // 43
 		memset(ptr+0xa+namelen, 0, 0x75-namelen); \
 		for (j=0; j<127; j++) xor^= ptr[j]; \
 		ptr[127] = xor; \
-		SaveMcd(Config.Mcd##mcd, Mcd##mcd##Data, 128 * i + 0xa, 0x76); \
+		SaveMcd(mcd, 128 * i + 0xa, 0x76); \
 		v0 = 1; \
 		break; \
 	} \
@@ -3061,7 +3061,7 @@ void psxBios_rename() { // 44
 		if ((*ptr & 0xF0) != 0x50) continue; \
 		if (strcmp(Ra0+5, ptr+0xa)) continue; \
 		*ptr = (*ptr & 0xf) | 0xA0; \
-		SaveMcd(Config.Mcd##mcd, Mcd##mcd##Data, 128 * i, 1); \
+		SaveMcd(mcd, 128 * i, 1); \
 		PSXBIOS_LOG("delete %s\n", ptr+0xa); \
 		v0 = 1; \
 		break; \
@@ -3165,11 +3165,11 @@ static void psxBios__card_write_sector() // 0x4e
 	if (pa2 != INVALID_PTR && a1 < 0x400) {
 		if (port == 0) {
 			memcpy(Mcd1Data + a1 * 128, pa2, 128);
-			SaveMcd(Config.Mcd1, Mcd1Data, a1 * 128, 128);
+			SaveMcd(1, a1 * 128, 128);
 			McdFlag[0] &= ~8;
 		} else {
 			memcpy(Mcd2Data + a1 * 128, pa2, 128);
-			SaveMcd(Config.Mcd2, Mcd2Data, a1 * 128, 128);
+			SaveMcd(2, a1 * 128, 128);
 			McdFlag[1] &= ~8;
 		}
 	}

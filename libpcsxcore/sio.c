@@ -291,11 +291,11 @@ unsigned char sioRead8() {
 					switch (ctrl & 0x2002) {
 						case 0x0002:
 							memcpy(Mcd1Data + (adrL | (adrH << 8)) * 128, &buf[1], 128);
-							SaveMcd(Config.Mcd1, Mcd1Data, (adrL | (adrH << 8)) * 128, 128);
+							SaveMcd(1, (adrL | (adrH << 8)) * 128, 128);
 							break;
 						case 0x2002:
 							memcpy(Mcd2Data + (adrL | (adrH << 8)) * 128, &buf[1], 128);
-							SaveMcd(Config.Mcd2, Mcd2Data, (adrL | (adrH << 8)) * 128, 128);
+							SaveMcd(2, (adrL | (adrH << 8)) * 128, 128);
 							break;
 					}
 				}
@@ -336,9 +336,11 @@ void sioInterrupt() {
 	}
 }
 
-void LoadMcd(int mcd, char *str) {
+void LoadMcd(int mcd, const char *str) {
 	FILE *f;
 	char *data = NULL;
+
+	McdFlush(1);
 
 	if (mcd == 1)
 		data = Mcd1Data;
@@ -398,45 +400,95 @@ void LoadMcd(int mcd, char *str) {
 	}
 }
 
-void LoadMcds(char *mcd1, char *mcd2) {
+void LoadMcds(const char *mcd1, const char *mcd2) {
 	LoadMcd(1, mcd1);
 	LoadMcd(2, mcd2);
 }
 
-void SaveMcd(char *mcd, char *data, uint32_t adr, int size) {
+// Memcard writes are deferred for platforms with slow i/o: write the file
+// when a data block's last frame gets written, or else once the game stops
+// writing for a while (for partial updates, directory-only changes).
+#define MCD_FLUSH_DELAY 30 // frames
+#define MCD_BLOCK_SIZE (MCD_SIZE / 16)
+
+static struct {
+	char path[sizeof(Config.Mcd1)];
+	unsigned int frame;  // of the last write
+	unsigned short dirty; // bitmask of 8K blocks
+} mcd_pending[2];
+
+static void mcd_write(int i)
+{
+	char *data = i ? Mcd2Data : Mcd1Data;
+	const char *mcd = mcd_pending[i].path;
+	unsigned int dirty = mcd_pending[i].dirty;
+	int64_t sz, ofs = 0;
+	int b, e;
 	FILE *f;
 
-	if (mcd == NULL || *mcd == 0 || strcmp(mcd, "none") == 0)
-		return;
-
+	mcd_pending[i].dirty = 0;
 	f = fopen(mcd, "r+b");
-	if (f != NULL) {
-		int64_t sz = McdFileSize(mcd);
-		if (sz == MCD_SIZE + 64)
-			fseek(f, adr + 64, SEEK_SET);
-		else if (sz == MCD_SIZE + 3904)
-			fseek(f, adr + 3904, SEEK_SET);
-		else
-			fseek(f, adr, SEEK_SET);
-
-		fwrite(data + adr, 1, size, f);
-		fclose(f);
+	if (f == NULL) {
+		ConvertMcd(mcd, data);
 		return;
 	}
-
-#if 0
-	// try to create it again if we can't open it
-	f = fopen(mcd, "wb");
-	if (f != NULL) {
-		fwrite(data, 1, MCD_SIZE, f);
-		fclose(f);
+	sz = McdFileSize(mcd);
+	if (sz == MCD_SIZE + 64)
+		ofs = 64;
+	else if (sz == MCD_SIZE + 3904)
+		ofs = 3904;
+	for (b = 0; b < 16; b = e) {
+		if (!(dirty & (1u << b))) {
+			e = b + 1;
+			continue;
+		}
+		for (e = b + 1; e < 16 && (dirty & (1u << e)); e++)
+			;
+		fseek(f, ofs + b * MCD_BLOCK_SIZE, SEEK_SET);
+		fwrite(data + b * MCD_BLOCK_SIZE, 1, (e - b) * MCD_BLOCK_SIZE, f);
 	}
-#endif
-
-	ConvertMcd(mcd, data);
+	fclose(f);
 }
 
-void CreateMcd(char *mcd) {
+// force: write now, else only if the game stopped writing for a while
+void McdFlush(int force) {
+	int i;
+	for (i = 0; i < 2; i++) {
+		if (!mcd_pending[i].dirty)
+			continue;
+		if (force || (unsigned int)(frame_counter - mcd_pending[i].frame) >= MCD_FLUSH_DELAY)
+			mcd_write(i);
+	}
+}
+
+// mcd: card number, 1 or 2
+void SaveMcd(int mcd, uint32_t adr, int size) {
+	const char *path = mcd == 1 ? Config.Mcd1 : Config.Mcd2;
+	int i = mcd - 1;
+	int b;
+
+	if ((unsigned int)i >= 2) {
+		assert(0);
+		return;
+	}
+	if (*path == 0 || strcmp(path, "none") == 0)
+		return;
+	if (size <= 0 || adr + size > MCD_SIZE)
+		return;
+
+	if (mcd_pending[i].dirty && strcmp(mcd_pending[i].path, path) != 0)
+		mcd_write(i);
+	if (!mcd_pending[i].dirty)
+		snprintf(mcd_pending[i].path, sizeof(mcd_pending[i].path), "%s", path);
+	for (b = adr / MCD_BLOCK_SIZE; b <= (adr + size - 1) / MCD_BLOCK_SIZE; b++)
+		mcd_pending[i].dirty |= 1u << b;
+	mcd_pending[i].frame = frame_counter;
+
+	if (adr + size > MCD_BLOCK_SIZE && (adr + size) % MCD_BLOCK_SIZE == 0)
+		mcd_write(i);
+}
+
+void CreateMcd(const char *mcd) {
 	FILE *f;
 	int64_t sz;
 	int s = MCD_SIZE;
@@ -595,7 +647,7 @@ void CreateMcd(char *mcd) {
 	fclose(f);
 }
 
-void ConvertMcd(char *mcd, char *data) {
+void ConvertMcd(const char *mcd, char *data) {
 	FILE *f;
 	int i = 0;
 	int s = MCD_SIZE;
