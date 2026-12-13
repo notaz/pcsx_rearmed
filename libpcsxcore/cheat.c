@@ -215,15 +215,32 @@ void ApplyCheats() {
 				val = CheatCodes[j].OldVal;
 				if (type != CHEAT_CONST16 && type != CHEAT_CONST8)
 					continue;
+				// a "write if equal" (D0 followed by 80 at the same address) goes back to the value it
+				// compared with, and only if the code's value is still there: OldVal may have been read
+				// before the game was loaded
+				if (type == CHEAT_CONST16 && j > Cheats[i].First && (u8)(CheatCodes[j - 1].Addr >> 24) == CHEAT_EQU16
+				    && (CheatCodes[j - 1].Addr & 0x001FFFFF) == addr) {
+					if (psxMu16(addr) != CheatCodes[j].Val)
+						continue;
+					val = CheatCodes[j - 1].Val;
+				}
 			}
 
 			switch (type) {
+				// a write that changes RAM also invalidates the recompiled code there, so that
+				// patches to game code take effect with the dynarec too
 				case CHEAT_CONST8:
-					psxMu8ref(addr) = (u8)val;
+					if (psxMu8(addr) != (u8)val) {
+						psxMu8ref(addr) = (u8)val;
+						psxCpu->Clear(addr & ~3, 1);
+					}
 					break;
 
 				case CHEAT_CONST16:
-					psxMu16ref(addr) = SWAPu16(val);
+					if (psxMu16(addr) != val) {
+						psxMu16ref(addr) = SWAPu16(val);
+						psxCpu->Clear(addr & ~3, 1);
+					}
 					break;
 
 				case CHEAT_SCRATCHPAD16: // 1F
@@ -384,23 +401,48 @@ int AddCheat(const char *descr, char *code) {
 		if (r != 2)
 			SysPrintf("cheat %d: couldn't parse '%s'\n", NumCodes, p1);
 		else if (t1 >= 0x10000000) {
-			if (NumCodes >= NumCodesAllocated) {
-				NumCodesAllocated += ALLOC_INCREMENT;
-
-				if (CheatCodes == NULL) {
-					assert(NumCodes == 0);
-					assert(NumCodesAllocated == ALLOC_INCREMENT);
-					CheatCodes = (CheatCode *)malloc(sizeof(CheatCode) * NumCodesAllocated);
-				}
-				else {
-					CheatCodes = (CheatCode *)realloc(CheatCodes, sizeof(CheatCode) * NumCodesAllocated);
-				}
+			// DuckStation's extended types, as codes this engine knows:
+			// 90aaaaaa vvvvvvvv (32-bit write) = two 16-bit writes (80),
+			// A7aaaaaa oooonnnn (write nnnn if the value is oooo) = D0 + 80
+			unsigned int pair[2][2];
+			int np = 1, k;
+			pair[0][0] = t1;
+			pair[0][1] = t2;
+			if ((t1 >> 24) == 0x90) {
+				pair[0][0] = 0x80000000 | (t1 & 0xffffff);
+				pair[0][1] = t2 & 0xffff;
+				pair[1][0] = 0x80000000 | ((t1 + 2) & 0xffffff);
+				pair[1][1] = t2 >> 16;
+				np = 2;
 			}
+			else if ((t1 >> 24) == 0xA7) {
+				pair[0][0] = 0xD0000000 | (t1 & 0xffffff);
+				pair[0][1] = t2 >> 16;
+				pair[1][0] = 0x80000000 | (t1 & 0xffffff);
+				pair[1][1] = t2 & 0xffff;
+				np = 2;
+			}
+			for (k = 0; k < np; k++) {
+				t1 = pair[k][0];
+				t2 = pair[k][1];
+				if (NumCodes >= NumCodesAllocated) {
+					NumCodesAllocated += ALLOC_INCREMENT;
 
-			CheatCodes[NumCodes].Addr = t1;
-			CheatCodes[NumCodes].Val = t2;
-			NumCodes++;
-			Cheats[NumCheats].n++;
+					if (CheatCodes == NULL) {
+						assert(NumCodes == 0);
+						assert(NumCodesAllocated == ALLOC_INCREMENT);
+						CheatCodes = (CheatCode *)malloc(sizeof(CheatCode) * NumCodesAllocated);
+					}
+					else {
+						CheatCodes = (CheatCode *)realloc(CheatCodes, sizeof(CheatCode) * NumCodesAllocated);
+					}
+				}
+
+				CheatCodes[NumCodes].Addr = t1;
+				CheatCodes[NumCodes].Val = t2;
+				NumCodes++;
+				Cheats[NumCheats].n++;
+			}
 		}
 
 		p1 = p2;
