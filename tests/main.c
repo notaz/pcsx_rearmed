@@ -543,6 +543,22 @@ static void test_gte_rtps(struct tstate *st)
     }
 }
 
+// see rom_ptr_check in asm.S, only for BIOSes with a RAM address there
+static int rom_ptr_usable(void)
+{
+    return (*(volatile u32 *)0xbfc00020 >> 21) == 0;
+}
+
+static int rom_ptr_load_t(int *unused)
+{
+    return rom_ptr_usable() ? rom_ptr_load(unused) : 0;
+}
+
+static int rom_ptr_store_t(int *unused)
+{
+    return rom_ptr_usable() ? rom_ptr_store(unused) : 0;
+}
+
 static const struct {
     const char *name;
     int (*test)(int *array_012); // returns 1 if failed
@@ -570,6 +586,8 @@ static const struct {
     { "smc_multi",    smc_multi },    // doesn't work in CI only??
     { "smc_self",     smc_self },
 #endif
+    { "rom_ptr_load",  rom_ptr_load_t },
+    { "rom_ptr_store", rom_ptr_store_t },
 };
 
 int main()

@@ -27,3 +27,7 @@ int smc_many(int *unused);
 int smc_toggle(int *unused);
 int smc_exec_k1(int *unused);
 int smc_self(int *unused);
+
+// dynarec const address handling, the arg is unused
+int rom_ptr_load(int *unused);
+int rom_ptr_store(int *unused);

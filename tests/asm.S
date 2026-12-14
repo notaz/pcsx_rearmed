@@ -441,3 +441,26 @@ smc_self_insn:
     li    $s1, 1
     b     smc_pass
     nop
+
+
+# ndrc treats a pointer loaded from the BIOS ROM as a constant address
+# (resolve_const_io()), then the base reg must stay intact in an inline
+# memory access. bfc00020 is 0 on all known BIOSes (incl. OpenBIOS) and HLE,
+# a RAM mirror address that needs translation on all hosts (the caller
+# checks it's a RAM address anyway). Kept branchless, a branch target here
+# would disable the const detection. Returns 0 on success.
+.macro rom_ptr_check access
+    lui   $t0, 0xbfc0
+    lw    $t2, 0x20($t0)
+    lw    $a3, 0x20($t0)
+    nop
+    \access
+    jr    $ra
+    xor   $v0, $a3, $t2
+.endm
+
+FUNCTION(rom_ptr_load):
+    rom_ptr_check "lb $t1, 0($a3)"
+
+FUNCTION(rom_ptr_store):
+    rom_ptr_check "move $t3, $t2; lb $t1, 0($t3); nop; sb $t1, 0($a3)"

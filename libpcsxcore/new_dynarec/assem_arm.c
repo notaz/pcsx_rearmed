@@ -1743,14 +1743,17 @@ static void inline_readstub(enum stub_type type, int i, u_int addr,
   if (handler == NULL) {
     if(rt<0||dops[i].rt1==0)
       return;
-    if(addr!=host_addr)
-      emit_movimm_from(addr,ra,host_addr,ra);
+    // ra may be a live guest reg (ROM pointer, see resolve_const_io()),
+    // so put the host address in rt instead of modifying ra
+    int a = ra;
+    if (addr != host_addr)
+      emit_movimm_from(addr, ra, host_addr, a = rt);
     switch(type) {
-      case LOADB_STUB:  emit_movsbl_indexed(0,ra,rt); break;
-      case LOADBU_STUB: emit_movzbl_indexed(0,ra,rt); break;
-      case LOADH_STUB:  emit_movswl_indexed(0,ra,rt); break;
-      case LOADHU_STUB: emit_movzwl_indexed(0,ra,rt); break;
-      case LOADW_STUB:  emit_readword_indexed(0,ra,rt); break;
+      case LOADB_STUB:  emit_movsbl_indexed(0,a,rt); break;
+      case LOADBU_STUB: emit_movzbl_indexed(0,a,rt); break;
+      case LOADH_STUB:  emit_movswl_indexed(0,a,rt); break;
+      case LOADHU_STUB: emit_movzwl_indexed(0,a,rt); break;
+      case LOADW_STUB:  emit_readword_indexed(0,a,rt); break;
       default:          assert(0);
     }
     return;
@@ -1928,14 +1931,20 @@ static void inline_writestub(enum stub_type type, int i, u_int addr,
   uintptr_t host_addr = 0;
   void *handler = get_direct_memhandler(mem_wtab, addr, type, &host_addr);
   if (handler == NULL) {
-    if(addr!=host_addr)
-      emit_movimm_from(addr,ra,host_addr,ra);
+    // ra must not be modified, see inline_readstub()
+    int a = ra;
+    if (addr != host_addr) {
+      host_tempreg_acquire();
+      emit_movimm_from(addr, ra, host_addr, a = HOST_TEMPREG);
+    }
     switch(type) {
-      case STOREB_STUB: emit_writebyte_indexed(rt,0,ra); break;
-      case STOREH_STUB: emit_writehword_indexed(rt,0,ra); break;
-      case STOREW_STUB: emit_writeword_indexed(rt,0,ra); break;
+      case STOREB_STUB: emit_writebyte_indexed(rt,0,a); break;
+      case STOREH_STUB: emit_writehword_indexed(rt,0,a); break;
+      case STOREW_STUB: emit_writeword_indexed(rt,0,a); break;
       default:          assert(0);
     }
+    if (a == HOST_TEMPREG)
+      host_tempreg_release();
     return;
   }
 

@@ -3732,11 +3732,9 @@ static void store_assemble(struct compile_state *st, int i,
 
   if (!inline_slow_io) {
     if (c && !ram80x_io) {
-      inline_writestub(type, i, saddr_const, i_regs->regmap, dops[i].rs2, ccadj_, reglist);
       // the smc check must come after the write (invalidate_range() compares
-      // the written data), but inline_writestub() may have clobbered addr_hr
-      if (is_ram_addr(saddr_const))
-        emit_movimm(saddr_const, addr_hr);
+      // the written data), relies on inline_writestub() preserving addr_hr
+      inline_writestub(type, i, saddr_const, i_regs->regmap, dops[i].rs2, ccadj_, reglist);
     }
     if (!c || is_ram_addr(saddr_const))
       do_store_smc_check(st, i, i_regs, reglist, addr_hr);
