@@ -804,7 +804,7 @@ static void draw_savestate_bg(int slot)
 	char fname[MAXPATHLEN];
 	GPUFreeze_t *gpu;
 	u16 *s, *d;
-	gzFile f;
+	void *f;
 	int ret;
 	u32 tmp;
 
@@ -812,24 +812,24 @@ static void draw_savestate_bg(int slot)
 	if (ret != 0)
 		return;
 
-	f = gzopen(fname, "rb");
+	f = SaveFuncs.open(fname, "rb");
 	if (f == NULL)
 		return;
 
-	if ((ret = (int)gzseek(f, 0x29933d, SEEK_SET)) != 0x29933d) {
+	if ((ret = (int)SaveFuncs.seek(f, 0x29933d, SEEK_SET)) != 0x29933d) {
 		fprintf(stderr, "gzseek failed: %d\n", ret);
-		gzclose(f);
+		SaveFuncs.close(f);
 		return;
 	}
 
 	gpu = malloc(sizeof(*gpu) + 1024*512*2);
 	if (gpu == NULL) {
-		gzclose(f);
+		SaveFuncs.close(f);
 		return;
 	}
 
-	ret = gzread(f, gpu, sizeof(*gpu) + 1024*512*2);
-	gzclose(f);
+	ret = SaveFuncs.read(f, gpu, sizeof(*gpu) + 1024*512*2);
+	SaveFuncs.close(f);
 	if (ret != sizeof(*gpu) + 1024*512*2) {
 		fprintf(stderr, "gzread failed\n");
 		goto out;
