@@ -38,6 +38,9 @@
 #pragma GCC diagnostic ignored "-Wunused-but-set-variable"
 #endif
 
+#define COND_CC 0x3
+#define COND_VS 0x6
+
 static u_int literals[1024][2];
 static int literalcount;
 
@@ -214,6 +217,11 @@ static attr_unused char regname[16][4] = {
  "sp",
  "lr",
  "pc"};
+
+static attr_unused const char * const condname[16] = {
+  "eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc",
+  "hi", "ls", "ge", "lt", "gt", "le", "al", "nc"
+};
 
 static void output_w32(u_int word)
 {
@@ -621,6 +629,7 @@ static void emit_andimm(int rs,int imm,int rt)
     #endif
   }else{
     assert(imm>0&&imm<65535);
+    host_tempreg_acquire();
     #ifndef HAVE_ARMV7
     assem_debug("mov r14,#%d\n",imm&0xFF00);
     output_w32(0xe3a00000|rd_rn_imm_shift(HOST_TEMPREG,0,imm>>8,8));
@@ -631,6 +640,7 @@ static void emit_andimm(int rs,int imm,int rt)
     #endif
     assem_debug("and %s,%s,r14\n",regname[rt],regname[rs]);
     output_w32(0xe0000000|rd_rn_rm(rt,rs,HOST_TEMPREG));
+    host_tempreg_release();
   }
 }
 
@@ -785,6 +795,21 @@ static attr_unused void emit_orrshr(u_int rs,u_int shift,u_int rt)
   output_w32(0xe1800000|rd_rn_rm(rt,rt,rs)|0x30|(shift<<8));
 }
 
+static void emit_add_cond(u_int cond, int rs1, int rs2, int rt)
+{
+  assem_debug("add%s %s,%s,%s\n", condname[cond], regname[rt], regname[rs1], regname[rs2]);
+  output_w32(0x00800000|(cond<<28)|rd_rn_rm(rt,rs1,rs2));
+}
+
+// conditional cmp, imm must be encodable
+static void emit_cmpimm_cond(u_int cond, int rs, int imm)
+{
+  u_int armval;
+  genimm_checked(imm, &armval);
+  assem_debug("cmp%s %s,#%d\n", condname[cond], regname[rs], imm);
+  output_w32(0x03500000|(cond<<28)|rd_rn_rm(0,rs,0)|armval);
+}
+
 static void emit_cmpimm(int rs,int imm)
 {
   u_int armval;
@@ -796,14 +821,18 @@ static void emit_cmpimm(int rs,int imm)
     output_w32(0xe3700000|rd_rn_rm(0,rs,0)|armval);
   }else if(imm>0) {
     assert(imm<65536);
+    host_tempreg_acquire();
     emit_movimm(imm,HOST_TEMPREG);
     assem_debug("cmp %s,r14\n",regname[rs]);
     output_w32(0xe1500000|rd_rn_rm(0,rs,HOST_TEMPREG));
+    host_tempreg_release();
   }else{
     assert(imm>-65536);
+    host_tempreg_acquire();
     emit_movimm(-imm,HOST_TEMPREG);
     assem_debug("cmn %s,r14\n",regname[rs]);
     output_w32(0xe1700000|rd_rn_rm(0,rs,HOST_TEMPREG));
+    host_tempreg_release();
   }
 }
 
@@ -944,6 +973,7 @@ static void emit_call(const void *a_)
   int a = (int)a_;
   assem_debug("bl %p%s\n", log_addr(a_), func_name(a_));
   u_int offset=genjmp(a);
+  host_tempreg_clobbered();
   output_w32(0xeb000000|offset);
 }
 
@@ -1048,6 +1078,7 @@ static attr_unused void emit_callreg(u_int r)
 {
   assert(r<15);
   assem_debug("blx %s\n",regname[r]);
+  host_tempreg_clobbered();
   output_w32(0xe12fff30|r);
 }
 
@@ -1422,6 +1453,7 @@ static void emit_callne(const void *a_)
   int a = (int)a_;
   assem_debug("blne %p\n", log_addr(a_));
   u_int offset=genjmp(a);
+  host_tempreg_clobbered();
   output_w32(0x1b000000|offset);
 }
 

@@ -1,3 +1,11 @@
+#ifdef __ASSEMBLER__
+
+#define FUNCTION(name) \
+    .globl name; \
+    .type name, @function; \
+    name
+
+#else
 
 __attribute__((format(printf, 1, 2)))
 int printf(const char *fmt, ...);
@@ -32,3 +40,13 @@ int smc_self(int *unused);
 // dynarec const address handling, the arg is unused
 int rom_ptr_load(int *unused);
 int rom_ptr_store(int *unused);
+
+// dynarec load/store groups
+int grp_ld_a(const void *p, int *cnt);
+int grp_ld_b(const void *p, int *cnt);
+void grp_st_a(void *p, int *cnt, unsigned int val);
+void grp_st_b(void *p, int *cnt, unsigned int val);
+unsigned int grp_c2_a(void *p, int *cnt, unsigned int val);
+unsigned int grp_c2_b(void *p, int *cnt, unsigned int val);
+
+#endif // __ASSEMBLY__

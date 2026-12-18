@@ -543,7 +543,109 @@ static void test_gte_rtps(struct tstate *st)
     }
 }
 
-// see rom_ptr_check in asm.S, only for BIOSes with a RAM address there
+// dynarec load/store groups, see grp_ld in ndrc.S
+static u32 grp_buf[8];
+
+static u32 grp_ld_expect(const volatile u8 *p)
+{
+    u32 v0, t1, t5, t2, t3, t4;
+    v0 = *(volatile u32 *)p;
+    t1 = *(volatile u32 *)(p + 4);
+    t5 = v0 << 1;
+    t2 = *(volatile u16 *)(p + 8);
+    v0 = t1 ^ t5;
+    t3 = (signed char)p[13];
+    v0 += t2;
+    t4 = *(volatile s16 *)(p - 2);
+    v0 += t3;
+    t1 = *(volatile u32 *)(p + 12);
+    v0 += t4;
+    return v0 ^ (t1 << 3);
+}
+
+static void grp_fill(volatile u32 *p, u32 seed)
+{
+    int i;
+    for (i = -1; i < 5; i++)
+        p[i] = seed * (i + 3) ^ 0x80c0a0f1u;
+}
+
+static void grp_st_check(struct tstate *st, const volatile u8 *p, u32 val)
+{
+    assert_eq(st, *(volatile u32 *)p, val);
+    assert_eq(st, *(volatile u32 *)(p + 4), val + 1);
+    assert_eq(st, *(volatile u16 *)(p + 8), val & 0xffff);
+    assert_eq(st, p[11], (val + 1) & 0xff);
+    assert_eq(st, *(volatile u32 *)(p - 4), val + 1);
+}
+
+static void test_grp(struct tstate *st)
+{
+    u8 *ram = (u8 *)&grp_buf[2];
+    u32 ram_u = (u32)ram & 0x1fffffff;
+    u8 *spad = (u8 *)0x1f800200;
+    u8 *rom = (u8 *)0xbfc00100;
+    u8 *ld_a[] = { ram, (u8 *)ram_u, (u8 *)(ram_u | 0xa0000000), spad,
+                   (u8 *)(ram_u | 0x00600000), rom, ram };
+    u8 *ld_b[] = { spad, ram, (u8 *)ram_u, rom, spad };
+    u8 *st_a[] = { ram, (u8 *)ram_u, (u8 *)(ram_u | 0xa0000000),
+                   (u8 *)(ram_u | 0x00200000), spad, ram };
+    u8 *st_b[] = { spad, ram, (u8 *)(ram_u | 0x00600000), spad };
+    u32 i, r, val;
+    int cnt;
+
+    grp_fill((u32 *)ram, 0x1234567);
+    grp_fill((u32 *)spad, 0x1234567);
+    for (i = 0; i < ARRAY_SIZE(ld_a); i++) {
+        cnt = 0;
+        r = grp_ld_a(ld_a[i], &cnt);
+        assert_eq(st, r, grp_ld_expect(ld_a[i]));
+        assert_eq(st, cnt, 1);
+    }
+    grp_fill((u32 *)ram, 0x89abcd3);
+    grp_fill((u32 *)spad, 0x5432af1);
+    for (i = 0; i < ARRAY_SIZE(ld_b); i++) {
+        cnt = 0;
+        r = grp_ld_b(ld_b[i], &cnt);
+        assert_eq(st, r, grp_ld_expect(ld_b[i]));
+        assert_eq(st, cnt, 1);
+    }
+    for (i = 0; i < ARRAY_SIZE(st_a); i++) {
+        u8 *p = st_a[i] == spad ? spad : ram;
+        val = 0x8001fe17 + i * 0x01010203;
+        grp_fill((u32 *)p, 0);
+        cnt = 0;
+        grp_st_a(st_a[i], &cnt, val);
+        grp_st_check(st, p, val);
+        assert_eq(st, cnt, 1);
+    }
+    for (i = 0; i < ARRAY_SIZE(st_b); i++) {
+        u8 *p = st_b[i] == spad ? spad : ram;
+        val = 0x7f32a5c1 + i * 0x02030405;
+        grp_fill((u32 *)p, 0);
+        cnt = 0;
+        grp_st_b(st_b[i], &cnt, val);
+        grp_st_check(st, p, val);
+        assert_eq(st, cnt, 1);
+    }
+    for (i = 0; i < 4; i++) {
+        u8 *p = (i & 1) ? spad : ram;
+        u8 *pa = i == 2 ? (u8 *)(ram_u | 0x00200000) : p;
+        val = 0x13579bdf + i * 0x11111111;
+        cnt = 0;
+        r = grp_c2_a(pa, &cnt, val);
+        assert_eq(st, r, (val << 1) ^ (val + 1));
+        assert_eq(st, *(volatile u32 *)(p + 8), val);
+        assert_eq(st, cnt, 1);
+        p = (i & 1) ? ram : spad;
+        cnt = 0;
+        r = grp_c2_b(p, &cnt, ~val);
+        assert_eq(st, r, (~val << 1) ^ (~val + 1));
+        assert_eq(st, cnt, 1);
+    }
+}
+
+// see rom_ptr_check in ndrc.S, only for BIOSes with a RAM address there
 static int rom_ptr_usable(void)
 {
     return (*(volatile u32 *)0xbfc00020 >> 21) == 0;
@@ -609,6 +711,7 @@ int main()
     asm volatile("mfc0 %0, $12; nop; or %0, %1; mtc0 %0, $12; nop"
         : "=&r"(len) : "r"(1u << 30));
     test_gte_rtps(&st);
+    test_grp(&st);
 
     // func_tests
     for (i = 0; i < ARRAY_SIZE(func_tests); i++) {

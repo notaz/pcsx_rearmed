@@ -29,7 +29,7 @@ LDFLAGS += $(ARCHFLAGS) -Wl,--oformat=elf32-tradlittlemips
 
 TARGET = test.exe
 
-OBJS += crt0.o asm.o main.o
+OBJS += crt0.o asm.o ndrc.o main.o
 
 all: $(TARGET)
 

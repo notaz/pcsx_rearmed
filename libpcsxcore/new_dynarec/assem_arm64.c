@@ -308,6 +308,13 @@ static void emit_adds64(u_int rs1, u_int rs2, u_int rt)
 }
 #define emit_adds_ptr emit_adds64
 
+// rt = rs1 + (u64)(u32)rs2
+static void emit_add64_uxtw(u_int rs1, u_int rs2, u_int rt)
+{
+  assem_debug("add %s,%s,%s,uxtw\n", regname64[rt], regname64[rs1], regname[rs2]);
+  output_w32(0x8b204000 | rm_rn_rd(rs2, rs1, rt));
+}
+
 static void emit_add_lsrimm(u_int rs1, u_int rs2, u_int shift, u_int rt)
 {
   assem_debug("add %s,%s,%s,lsr #%u\n",regname[rt],regname[rs1],regname[rs2],shift);
@@ -966,6 +973,7 @@ static void emit_call(const void *a)
   intptr_t diff = (u_char *)a - out;
   assem_debug("bl %p%s\n", log_addr(a), func_name(a));
   assert(!(diff & 3));
+  host_tempreg_clobbered();
   if (-134217728 <= diff && diff <= 134217727)
     output_w32(0x94000000 | ((diff >> 2) & 0x03ffffff));
   else
@@ -1094,11 +1102,24 @@ static void emit_adrp(void *addr, u_int rt)
   output_w32(0x90000000 | ((offset&0x3)<<29) | (((offset>>2)&0x7ffff)<<5) | rt);
 }
 
+// ldr*/ldur* with scaled unsigned or unscaled signed offset
+static void emit_ldst_indexed(const char *name, u_int op, int size,
+  int offset, u_int rs, u_int rt)
+{
+  if (offset >= 0 && !(offset & (size - 1)) && offset < 4096 * size) {
+    assem_debug("%s %s,[%s+%#x]\n", name, regname[rt], regname64[rs], offset);
+    output_w32(op | 0x01000000 | imm12_rn_rd(offset / size, rs, rt));
+  }
+  else {
+    assem_debug("%s(u) %s,[%s%+d]\n", name, regname[rt], regname64[rs], offset);
+    assert(-256 <= offset && offset < 256);
+    output_w32(op | imm9_rn_rt(offset & 0x1ff, rs, rt));
+  }
+}
+
 static void emit_readword_indexed(int offset, u_int rs, u_int rt)
 {
-  assem_debug("ldur %s,[%s+%#x]\n",regname[rt],regname64[rs],offset);
-  assert(-256 <= offset && offset < 256);
-  output_w32(0xb8400000 | imm9_rn_rt(offset&0x1ff, rs, rt));
+  emit_ldst_indexed("ldr", 0xb8400000, 4, offset, rs, rt);
 }
 
 static void emit_strb_dualindexed(u_int rs1, u_int rs2, u_int rt)
@@ -1158,30 +1179,22 @@ static void emit_ldr_dualindexed(u_int rs1, u_int rs2, u_int rt)
 
 static void emit_movsbl_indexed(int offset, u_int rs, u_int rt)
 {
-  assem_debug("ldursb %s,[%s+%#x]\n",regname[rt],regname64[rs],offset);
-  assert(-256 <= offset && offset < 256);
-  output_w32(0x38c00000 | imm9_rn_rt(offset&0x1ff, rs, rt));
+  emit_ldst_indexed("ldrsb", 0x38c00000, 1, offset, rs, rt);
 }
 
 static void emit_movswl_indexed(int offset, u_int rs, u_int rt)
 {
-  assem_debug("ldursh %s,[%s+%#x]\n",regname[rt],regname64[rs],offset);
-  assert(-256 <= offset && offset < 256);
-  output_w32(0x78c00000 | imm9_rn_rt(offset&0x1ff, rs, rt));
+  emit_ldst_indexed("ldrsh", 0x78c00000, 2, offset, rs, rt);
 }
 
 static void emit_movzbl_indexed(int offset, u_int rs, u_int rt)
 {
-  assem_debug("ldurb %s,[%s+%#x]\n",regname[rt],regname64[rs],offset);
-  assert(-256 <= offset && offset < 256);
-  output_w32(0x38400000 | imm9_rn_rt(offset&0x1ff, rs, rt));
+  emit_ldst_indexed("ldrb", 0x38400000, 1, offset, rs, rt);
 }
 
 static void emit_movzwl_indexed(int offset, u_int rs, u_int rt)
 {
-  assem_debug("ldurh %s,[%s+%#x]\n",regname[rt],regname64[rs],offset);
-  assert(-256 <= offset && offset < 256);
-  output_w32(0x78400000 | imm9_rn_rt(offset&0x1ff, rs, rt));
+  emit_ldst_indexed("ldrh", 0x78400000, 2, offset, rs, rt);
 }
 
 static void emit_writeword_indexed(u_int rt, int offset, u_int rs)
