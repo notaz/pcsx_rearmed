@@ -170,6 +170,19 @@
 #define gteZSF4 (regs->CP2C.p[30].sw.l)
 #define gteFLAG (regs->CP2C.r[31])
 
+// keep the frequently used handlers together for the I-cache
+#if defined(__GNUC__) && defined(__ELF__)
+#define attr_hot __attribute__((section(".text.hot.gte")))
+#else
+#define attr_hot
+#endif
+// ARM32 ndrc does RTPS/RTPT sf1lm0, MVMVA and NCLIP (with flags) in asm
+#if defined(__arm__) && defined(HAVE_ARMV5)
+#define attr_hot_noasm
+#else
+#define attr_hot_noasm attr_hot
+#endif
+
 #define GTE_SF(op) ((op >> 19) & 1)
 #define GTE_MX(op) ((op >> 17) & 3)
 #define GTE_V(op) ((op >> 15) & 3)
@@ -675,21 +688,13 @@ static noinline void NM(gteMVMVAbugged)(psxCP2Regs *regs,
 	gteFLAG = getFinalFlag(flags);
 }
 
-static noinline void NM(gteMVMVAn_sf0lm0)(psxCP2Regs *regs,
-			const s16 *mx, const s16 *v, const s32 *cv) {
-	NM(gteMVMVAn)(regs, mx, v, cv,  0, 0);
+static noinline void NM(gteMVMVAn_sf0)(psxCP2Regs *regs,
+			const s16 *mx, const s16 *v, const s32 *cv, int lm) {
+	NM(gteMVMVAn)(regs, mx, v, cv,  0, lm);
 }
-static noinline void NM(gteMVMVAn_sf0lm1)(psxCP2Regs *regs,
-			const s16 *mx, const s16 *v, const s32 *cv) {
-	NM(gteMVMVAn)(regs, mx, v, cv,  0, 1);
-}
-static noinline void NM(gteMVMVAn_sf1lm0)(psxCP2Regs *regs,
-			const s16 *mx, const s16 *v, const s32 *cv) {
-	NM(gteMVMVAn)(regs, mx, v, cv, 12, 0);
-}
-static noinline void NM(gteMVMVAn_sf1lm1)(psxCP2Regs *regs,
-			const s16 *mx, const s16 *v, const s32 *cv) {
-	NM(gteMVMVAn)(regs, mx, v, cv, 12, 1);
+static noinline attr_hot_noasm void NM(gteMVMVAn_sf1)(psxCP2Regs *regs,
+			const s16 *mx, const s16 *v, const s32 *cv, int lm) {
+	NM(gteMVMVAn)(regs, mx, v, cv, 12, lm);
 }
 
 static inline force_inline void gteMVMVA(psxCP2Regs *regs,
@@ -733,19 +738,14 @@ static inline force_inline void gteMVMVA(psxCP2Regs *regs,
 		cvp = cv3;
 	if (unlikely(cv == 2))
 		NM(gteMVMVAbugged)(regs, mxp, vp, cvp, shift, lm);
-	else {
-		if (shift && lm)
-			NM(gteMVMVAn_sf1lm1)(regs, mxp, vp, cvp);
-		else if (shift && !lm)
-			NM(gteMVMVAn_sf1lm0)(regs, mxp, vp, cvp);
-		else if (lm)
-			NM(gteMVMVAn_sf0lm1)(regs, mxp, vp, cvp);
-		else
-			NM(gteMVMVAn_sf0lm0)(regs, mxp, vp, cvp);
-	}
+	else if (shift)
+		NM(gteMVMVAn_sf1)(regs, mxp, vp, cvp, lm);
+	else
+		NM(gteMVMVAn_sf0)(regs, mxp, vp, cvp, lm);
 }
 
-void NM(gteMVMVA_generic)(psxCP2Regs *regs, u32 code)
+// also handles the common cv3 forms
+attr_hot_noasm void NM(gteMVMVA_generic)(psxCP2Regs *regs, u32 code)
 {
 	gteMVMVA(regs, GTE_MX(code), GTE_V(code), GTE_CV(code),
 	         12 * GTE_SF(code), GTE_LM(code));
@@ -1148,15 +1148,34 @@ decl_ void gte##name##_sf0lm0##nf(psxCP2Regs *regs, u32 code) { gte##name(regs, 
 decl_ void gte##name##_sf0lm1##nf(psxCP2Regs *regs, u32 code) { gte##name(regs,  0, 1); } \
 decl_ void gte##name##_sf1lm0##nf(psxCP2Regs *regs, u32 code) { gte##name(regs, 12, 0); } \
 decl_ void gte##name##_sf1lm1##nf(psxCP2Regs *regs, u32 code) { gte##name(regs, 12, 1); }
-#define DECL_OP1_(name, nf) \
-static void gte##name##nf(psxCP2Regs *regs, u32 code) { gte##name##_(regs); }
+// lm only selects the lower saturation bound, so it's not worth specializing on
+#define DECL_OP2_(name, nf) \
+static void gte##name##_sf0##nf(psxCP2Regs *regs, u32 code) { gte##name(regs,  0, GTE_LM(code)); } \
+static void gte##name##_sf1##nf(psxCP2Regs *regs, u32 code) { gte##name(regs, 12, GTE_LM(code)); }
+// + the common case specialized, also used by the asm as a fallback
+#define DECL_OP2S_(name, nf) \
+DECL_OP2_(name, nf) \
+attr_hot_noasm void gte##name##_sf1lm0##nf(psxCP2Regs *regs, u32 code) { gte##name(regs, 12, 0); }
+#define DECL_OP1_(name, nf, attr) \
+static attr void gte##name##nf(psxCP2Regs *regs, u32 code) { gte##name##_(regs); }
 
 #define DECL_OP4_(name, nf, decl_) DECL_OP4__(name, nf, decl_)
 #define DECL_OP4(name, nf) DECL_OP4_(name, nf, static)
-#define DECL_OP1(name, nf) DECL_OP1_(name, nf)
+#define DECL_OP2(name, nf) DECL_OP2_(name, nf)
+#define DECL_OP2S(name, nf) DECL_OP2S_(name, nf)
+#define DECL_OP1(name, nf, attr) DECL_OP1_(name, nf, attr)
 
+#define MVMVA_ATTR_000
+#define MVMVA_ATTR_001
+#define MVMVA_ATTR_010
+#define MVMVA_ATTR_011
+#define MVMVA_ATTR_100 attr_hot_noasm
+#define MVMVA_ATTR_101
+#define MVMVA_ATTR_110
+#define MVMVA_ATTR_111
 #define DECL_MVMVA1(nf, sf_, mx_, v_, cv_, lm_) \
-static void no_stackprotector gteMVMVA_mx##mx_##v##v_##cv##cv_##sf##sf_##lm##lm_##nf( \
+static MVMVA_ATTR_##sf_##mx_##lm_ void no_stackprotector \
+gteMVMVA_mx##mx_##v##v_##cv##cv_##sf##sf_##lm##lm_##nf( \
 		psxCP2Regs *regs, u32 code) { \
 	gteMVMVA(regs, mx_, v_, cv_, sf_ * 12, lm_); \
 }
@@ -1183,6 +1202,16 @@ static void no_stackprotector gteMVMVA_mx##mx_##v##v_##cv##cv_##sf##sf_##lm##lm_
 	[GTEOP_##name * 4 + 1] = NM(gte##name##_sf0lm1), \
 	[GTEOP_##name * 4 + 2] = NM(gte##name##_sf1lm0), \
 	[GTEOP_##name * 4 + 3] = NM(gte##name##_sf1lm1)
+#define TABLE_ENTRY2(name) \
+	[GTEOP_##name * 4 + 0] = NM(gte##name##_sf0), \
+	[GTEOP_##name * 4 + 1] = NM(gte##name##_sf0), \
+	[GTEOP_##name * 4 + 2] = NM(gte##name##_sf1), \
+	[GTEOP_##name * 4 + 3] = NM(gte##name##_sf1)
+#define TABLE_ENTRY2S(name) \
+	[GTEOP_##name * 4 + 0] = NM(gte##name##_sf0), \
+	[GTEOP_##name * 4 + 1] = NM(gte##name##_sf0), \
+	[GTEOP_##name * 4 + 2] = NM(gte##name##_sf1lm0), \
+	[GTEOP_##name * 4 + 3] = NM(gte##name##_sf1)
 #define TABLE_ENTRY1(name) \
 	[GTEOP_##name * 4 + 0] = NM(gte##name), \
 	[GTEOP_##name * 4 + 1] = NM(gte##name), \
@@ -1209,53 +1238,57 @@ static void no_stackprotector gteMVMVA_mx##mx_##v##v_##cv##cv_##sf##sf_##lm##lm_
 	TABLE_ENTRY1_MVMVA32(nf, 0) \
 	TABLE_ENTRY1_MVMVA32(nf, 1)
 
-DECL_OP4_(RTPS, NF, )
-DECL_OP1(NCLIP, NF)
-DECL_OP4(OP,    NF)
+DECL_OP2S(RTPS, NF)
+#ifdef FLAGLESS
+DECL_OP1(NCLIP, NF, attr_hot)
+#else
+DECL_OP1(NCLIP, NF, attr_hot_noasm)
+#endif
+DECL_OP2(OP,    NF)
 DECL_OP4(DPCS,  NF)
 DECL_OP4(INTPL, NF)
-DECL_OP4(NCDS,  NF)
-DECL_OP4(CDP,   NF)
-DECL_OP4(NCDT,  NF)
-DECL_OP4(NCCS,  NF)
-DECL_OP4(CC,    NF)
-DECL_OP4(NCS,   NF)
-DECL_OP4(NCT,   NF)
-DECL_OP4(SQR,   NF)
-DECL_OP4(DCPL,  NF)
-DECL_OP4(DPCT,  NF)
-DECL_OP1(AVSZ3, NF)
-DECL_OP1(AVSZ4, NF)
-DECL_OP4_(RTPT, NF, )
-DECL_OP4(GPF,   NF)
-DECL_OP4(GPL,   NF)
-DECL_OP4(NCCT,  NF)
+DECL_OP2(NCDS,  NF)
+DECL_OP2(CDP,   NF)
+DECL_OP2(NCDT,  NF)
+DECL_OP2(NCCS,  NF)
+DECL_OP2(CC,    NF)
+DECL_OP2(NCS,   NF)
+DECL_OP2(NCT,   NF)
+DECL_OP2(SQR,   NF)
+DECL_OP2(DCPL,  NF)
+DECL_OP2(DPCT,  NF)
+DECL_OP1(AVSZ3, NF, attr_hot)
+DECL_OP1(AVSZ4, NF, attr_hot)
+DECL_OP2S(RTPT, NF)
+DECL_OP2(GPF,   NF)
+DECL_OP2(GPL,   NF)
+DECL_OP2(NCCT,  NF)
 DECL_MVMVA64(NF)
 
 static void (*gteOPS[0x40*(4+1)])(psxCP2Regs *regs, u32 code) =
 {
-	TABLE_ENTRY4(RTPS),
+	TABLE_ENTRY2S(RTPS),
 	TABLE_ENTRY1(NCLIP),
-	TABLE_ENTRY4(OP),
+	TABLE_ENTRY2(OP),
 	TABLE_ENTRY4(DPCS),
 	TABLE_ENTRY4(INTPL),
 	//TABLE_ENTRY1(MVMVA),
-	TABLE_ENTRY4(NCDS),
-	TABLE_ENTRY4(CDP),
-	TABLE_ENTRY4(NCDT),
-	TABLE_ENTRY4(NCCS),
-	TABLE_ENTRY4(CC),
-	TABLE_ENTRY4(NCS),
-	TABLE_ENTRY4(NCT),
-	TABLE_ENTRY4(SQR),
-	TABLE_ENTRY4(DCPL),
-	TABLE_ENTRY4(DPCT),
+	TABLE_ENTRY2(NCDS),
+	TABLE_ENTRY2(CDP),
+	TABLE_ENTRY2(NCDT),
+	TABLE_ENTRY2(NCCS),
+	TABLE_ENTRY2(CC),
+	TABLE_ENTRY2(NCS),
+	TABLE_ENTRY2(NCT),
+	TABLE_ENTRY2(SQR),
+	TABLE_ENTRY2(DCPL),
+	TABLE_ENTRY2(DPCT),
 	TABLE_ENTRY1(AVSZ3),
 	TABLE_ENTRY1(AVSZ4),
-	TABLE_ENTRY4(RTPT),
-	TABLE_ENTRY4(GPF),
-	TABLE_ENTRY4(GPL),
-	TABLE_ENTRY4(NCCT),
+	TABLE_ENTRY2S(RTPT),
+	TABLE_ENTRY2(GPF),
+	TABLE_ENTRY2(GPL),
+	TABLE_ENTRY2(NCCT),
 	TABLE_ENTRY1_MVMVA64(NF)
 };
 
