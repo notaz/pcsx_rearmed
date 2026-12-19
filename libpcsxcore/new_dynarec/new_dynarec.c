@@ -5088,7 +5088,7 @@ static void load_consts(struct compile_state *st, signed char pre[],
     for (hr = 0; hr < HOST_REGS; hr++) {
       if (hr == EXCLUDE_REG || regmap[hr] < 0 || pre[hr] != regmap[hr])
         continue;
-      if ((((regs[i-1].isconst & regs[i-1].loadedconst) >> hr) & 1)
+      if ((((regs[i-1].isconst & regs[i-1].loadedconst & regs[i].isconst) >> hr) & 1)
           && regmap[hr] == regs[i-1].regmap[hr])
       {
         regs[i].loadedconst |= 1u << hr;
