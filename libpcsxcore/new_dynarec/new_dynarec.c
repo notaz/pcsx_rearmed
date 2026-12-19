@@ -363,7 +363,12 @@ struct compile_state
   uint64_t branch_unneeded_reg[MAXBLOCK];
 };
 
+#if !defined(DRC_DBG) && !defined(DRC_CMP_RUN)
   #define HACK_ENABLED(x) ((ndrc_g.hacks | ndrc_g.hacks_pergame) & (x))
+#else
+  // stalls depend on avalable regs
+  #define HACK_ENABLED(x) ((NDHACK_NO_STALLS|NDHACK_NO_COMPAT_HACKS) & (x))
+#endif
 
   /* registers that may be allocated */
   /* 1-31 gpr */
@@ -866,6 +871,9 @@ static int cycle_multiplier_active;
 
 static int CLOCK_ADJUST(int x)
 {
+#if defined(DRC_DBG) || defined(DRC_CMP_RUN)
+  return x * 2;
+#endif
   int m = cycle_multiplier_active;
   int s = (x >> 31) | 1;
   return (x * m + s * 50) / 100;
@@ -7832,6 +7840,9 @@ static noinline void pass2b_unneeded_regs(struct compile_state *st,
     u|=1;
     // Save it
     st->unneeded_reg[i]=u;
+#if defined(DRC_DBG) || defined(DRC_CMP_RUN)
+    st->unneeded_reg[i]=1;
+#endif
     gte_unneeded[i]=gte_u;
     /*
     printf("ur (%d,%d) %x: ",istart,iend,st->start+i*4);
@@ -8427,7 +8438,7 @@ static noinline void pass3_register_alloc(struct compile_state *st, u_int addr)
     {
       cc = cc_raw = 0;
     }
-#if !defined(DRC_DBG)
+#if !defined(DRC_DBG) && !defined(DRC_CMP_RUN)
     else if(dops[i].itype==C2OP&&gte_cycletab[st->source[i]&0x3f]>2)
     {
       // this should really be removed since the real stalls have been implemented,
