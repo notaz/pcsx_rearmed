@@ -35,7 +35,9 @@
 #define SSP_CALLER_REGS (8*20)
 #define SSP_ALL (SSP_CALLEE_REGS+SSP_CALLER_REGS)
 
+#ifndef TARGET_SIZE_2
 #define TARGET_SIZE_2 24 // 2^24 = 16 megabytes
+#endif
 
 #ifndef __ASSEMBLER__
 

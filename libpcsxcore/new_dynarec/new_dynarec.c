@@ -181,6 +181,7 @@ enum stub_type {
   OVERFLOW_STUB = 15,
   ALIGNMENT_STUB = 16,
   GRPFAIL_STUB = 17,
+  LOADWU_STUB = 18,
 };
 
 // regmap_pre[i]    - regs before [i] insn starts; dirty things here that
@@ -309,6 +310,7 @@ static struct compile_info
   u_char grp_n;          // group run length, at the head insn
   u_char grp_mem:1;      // a non-head group member (vs other insns in the run)
   u_char grp_addr:1;     // group member still needs its address (smc check)
+  u_char ls_swl_first:1; // OP_PSEUDO_SWLR: the swl came first
 } cinfo[MAXBLOCK];
 
   static u_char *out;
@@ -438,6 +440,16 @@ struct compile_state
 #define C2LS 28   // Coprocessor 2 load/store
 #define C2OP 29   // Coprocessor 2 operation
 #define INTCALL 30// Call interpreter to handle rare corner cases
+
+// lwl+lwr pairs become one unaligned load (and swl+swr a store), done with
+// unaligned host ldr/str where available, else 2 aligned ldr / 4 strb
+#if defined(__arm__) && !defined(HAVE_ARMV6)
+#define NO_UNALIGNED_LDST
+#endif
+// pseudo opcodes (beyond the 6-bit range) for merged lwl+lwr, swl+swr
+#define OP_PSEUDO_LWLR 0x40 // itype LOAD
+#define OP_PSEUDO_SWLR 0x41 // itype STORE
+#define is_pseudo_lr(i) (dops[i].opcode == OP_PSEUDO_LWLR || dops[i].opcode == OP_PSEUDO_SWLR)
 
   /* branch codes */
 #define TAKEN 1
@@ -2431,6 +2443,10 @@ static void load_alloc(struct compile_state *st, struct regstat *current, int i)
     alloc_cc_optional(current, i); // for exceptions
     need_temp = 1;
   }
+#ifdef NO_UNALIGNED_LDST
+  if (dops[i].opcode == OP_PSEUDO_LWLR)
+    need_temp = 1;
+#endif
   if(dops[i].rt1&&!((current->u>>dops[i].rt1)&1)) {
     alloc_reg(st,current,i,dops[i].rt1);
     assert(get_reg_w(current->regmap, dops[i].rt1)>=0);
@@ -3419,6 +3435,69 @@ static void do_store_word(int a, int ofs, int rt, int offset_reg, int preseve_a)
     emit_addimm(a, -ofs, a);
 }
 
+#ifdef NO_UNALIGNED_LDST
+// lwl+lwr: (lo >> sh) | (hi << (32 - sh)), the 2nd shift is 32 (giving 0)
+// for aligned addresses. Reads 4 bytes past the needed ones in that case,
+// fine as both ram and scratchpad have slack in their host mappings.
+static void do_load_word_lr(int a, int rt, int offset_reg, int temp,
+  int c, u_int addr_const)
+{
+  int held = a == HOST_TEMPREG || offset_reg == HOST_TEMPREG;
+  int p = a, sh = (addr_const & 3) * 8;
+  assert(temp >= 0 && temp != a && temp != rt && temp != offset_reg);
+  if (c && sh == 0) {
+    do_load_word(a, rt, offset_reg);
+    return;
+  }
+  if (!held)
+    host_tempreg_acquire();
+  if (offset_reg >= 0)
+    emit_add(a, offset_reg, (p = HOST_TEMPREG));
+  if (c) {
+    emit_readword_indexed(4 - sh / 8, p, temp);
+    emit_readword_indexed(-sh / 8, p, rt);
+    emit_shrimm(rt, sh, rt);
+    emit_orrshl_imm(temp, 32 - sh, rt);
+  }
+  else {
+    emit_andimm(p, ~3, temp);
+    emit_andimm(p, 3, HOST_TEMPREG); // p is dead after this
+    emit_readword_indexed(0, temp, rt);
+    emit_readword_indexed(4, temp, temp);
+    emit_shlimm(HOST_TEMPREG, 3, HOST_TEMPREG);
+    emit_shr(rt, HOST_TEMPREG, rt);
+    emit_rsbimm(HOST_TEMPREG, 32, HOST_TEMPREG);
+    emit_orrshl_reg(temp, HOST_TEMPREG, rt);
+  }
+  if (!held)
+    host_tempreg_release();
+}
+
+// swl+swr: 4 byte writes, rotating rt and restoring it at the end
+static void do_store_word_lr(int a, int rt, int offset_reg)
+{
+  int held = a == HOST_TEMPREG || offset_reg == HOST_TEMPREG;
+  int p = a, k;
+  if (offset_reg >= 0 || a == rt) {
+    if (!held)
+      host_tempreg_acquire();
+    p = HOST_TEMPREG;
+    if (offset_reg >= 0)
+      emit_add(a, offset_reg, p);
+    else
+      emit_mov(a, p);
+  }
+  for (k = 0; k < 4; k++) {
+    if (k)
+      emit_rorimm(rt, 8, rt);
+    emit_writebyte_indexed(rt, k, p);
+  }
+  emit_rorimm(rt, 8, rt);
+  if (p == HOST_TEMPREG && !held)
+    host_tempreg_release();
+}
+#endif
+
 static void do_store_hword(int a, int ofs, int rt, int offset_reg, int preseve_a)
 {
   if (offset_reg < 0) {
@@ -3540,6 +3619,7 @@ static void grp_do_load(int op, int a, int ofs, int rt)
   case 0x20: emit_movsbl_indexed(ofs, a, rt); break; // LB
   case 0x21: emit_movswl_indexed(ofs, a, rt); break; // LH
   case 0x23: emit_readword_indexed(ofs, a, rt); break; // LW
+  case OP_PSEUDO_LWLR: emit_readword_indexed(ofs, a, rt); break;
   case 0x24: emit_movzbl_indexed(ofs, a, rt); break; // LBU
   case 0x25: emit_movzwl_indexed(ofs, a, rt); break; // LHU
   default: assert(0);
@@ -3552,6 +3632,7 @@ static void grp_do_store(int op, int a, int ofs, int rt)
   case 0x28: emit_writebyte_indexed(rt, ofs, a); break; // SB
   case 0x29: emit_writehword_indexed(rt, ofs, a); break; // SH
   case 0x2B: emit_writeword_indexed(rt, ofs, a); break; // SW
+  case OP_PSEUDO_SWLR: emit_writeword_indexed(rt, ofs, a); break;
   default: assert(0);
   }
 }
@@ -3698,6 +3779,56 @@ static void *grp_head(struct compile_state *st, int i,
 #endif
 }
 
+// merged lwl+lwr through the memory handlers, as 2 aligned reads
+static u_int ndrc_read32_lwlr(struct psxRegisters *regs, u_int a)
+{
+  u_int sh = (a & 3) * 8, lo = psxMemRead32(regs, a & ~3);
+  if (sh == 0)
+    return lo;
+  return (lo >> sh) | (psxMemRead32(regs, (a & ~3) + 4) << (32 - sh));
+}
+
+// addr in host reg a, or the constant aconst if a < 0
+static void emit_lwlr_slow(int i, const struct regstat *i_regs, int a,
+  u_int aconst, int tl, int ccadj, u_int reglist)
+{
+  int cc = get_reg(i_regs->regmap, CCREG);
+  reglist &= ~(1u << tl);
+  save_regs(reglist);
+  if (a < 0)
+    emit_movimm(aconst, 1);
+  else if (a != 1)
+    emit_mov(a, 1);
+  if (cc < 0)
+    emit_loadreg(CCREG, cc = 2);
+  emit_addimm(cc, ccadj, 2);
+  emit_readword(&last_count, 0);
+  emit_add(0, 2, 2);
+  emit_writeword(2, &psxRegs.cycle);
+  emit_addimm_ptr(FP, (u_char *)&psxRegs - (u_char *)&dynarec_local, 0);
+  emit_far_call(ndrc_read32_lwlr);
+  if (tl != 0)
+    emit_mov(0, tl);
+  restore_regs(reglist);
+}
+
+static void do_lwlrstub(struct compile_state *st, int n)
+{
+  int i = stubs[n].a;
+  const struct regstat *i_regs = (void *)stubs[n].c;
+  int tl = get_reg_w(i_regs->regmap, dops[i].rt1);
+  literal_pool(256);
+  assem_debug("do_lwlrstub %x\n", st->start + i*4);
+  set_jump_target(stubs[n].addr, out);
+  if (tl < 0)
+    tl = get_reg_temp(i_regs->regmap);
+  emit_lwlr_slow(i, i_regs, stubs[n].b, 0, tl, stubs[n].d, stubs[n].e);
+  emit_jmp(stubs[n].retaddr);
+}
+
+static void emit_swlr_slow(struct compile_state *st, int i,
+  const struct regstat *i_regs, int addr, int ccadj, u_int reglist);
+
 static void load_assemble(struct compile_state *st, int i,
   const struct regstat *i_regs, int ccadj_)
 {
@@ -3738,7 +3869,7 @@ static void load_assemble(struct compile_state *st, int i,
       switch (dops[i].opcode) {
       case 0x20: do_load_sbyte(addr_hr, tl, grp_head_ro); break;
       case 0x21: do_load_shword(addr_hr, tl, grp_head_ro); break;
-      case 0x23: do_load_word(addr_hr, tl, grp_head_ro); break;
+      case 0x23: case OP_PSEUDO_LWLR: do_load_word(addr_hr, tl, grp_head_ro); break;
       case 0x24: do_load_byte(addr_hr, tl, grp_head_ro); break;
       case 0x25: do_load_hword(addr_hr, tl, grp_head_ro); break;
       }
@@ -3784,6 +3915,16 @@ static void load_assemble(struct compile_state *st, int i,
     if (addr_hr_io >= 0 && !is_dummy)
       do_load_hword(addr_hr_io, tl, offset_reg);
     break;
+  case OP_PSEUDO_LWLR: // lwl+lwr, unaligned ldr
+    type = LOADWU_STUB;
+    if (addr_hr_io >= 0 && !is_dummy)
+#ifdef NO_UNALIGNED_LDST
+      do_load_word_lr(addr_hr_io, tl, offset_reg,
+        get_reg_temp(i_regs->regmap), c, saddr_const);
+#else
+      do_load_word(addr_hr_io, tl, offset_reg);
+#endif
+    break;
   default:
     assert(0);
   }
@@ -3791,6 +3932,13 @@ static void load_assemble(struct compile_state *st, int i,
     host_tempreg_release();
   if (jaddr)
     add_stub_r(type, jaddr, out, i, addr_hr, i_regs, ccadj_,reglist);
+  if (type == LOADWU_STUB) {
+    if (inline_slow_io)
+      emit_lwlr_slow(i, i_regs, addr_hr, 0, tl, ccadj_, reglist);
+    else if (addr_hr_io < 0)
+      emit_lwlr_slow(i, i_regs, -1, saddr_const, tl, ccadj_, reglist);
+    return;
+  }
   if (inline_slow_io)
     do_read_slow(st, i, i_regs, type, NULL, addr_hr, ccadj_, reglist);
   else if (addr_hr_io < 0)
@@ -3929,19 +4077,22 @@ static void do_store_smc_check(struct compile_state *st, int i,
   if (dops[i].rs1 == 29)
     return;
 
-  int j, imm_maxdiff = 32, imm_min = cinfo[i].imm, imm_max = cinfo[i].imm, count = 1;
-  if (i < st->slen - 1 && dops[i+1].is_store && dops[i+1].rs1 == dops[i].rs1
-      && abs(cinfo[i+1].imm - cinfo[i].imm) <= imm_maxdiff)
+  int j, k, n = i + 1 + is_pseudo_lr(i), imm_maxdiff = 32, count = 1;
+  int imm_min = cinfo[i].imm, imm_max = cinfo[i].imm + is_pseudo_lr(i) * 3;
+  if (n < st->slen && dops[n].is_store && dops[n].rs1 == dops[i].rs1
+      && abs(cinfo[n].imm - cinfo[i].imm) <= imm_maxdiff)
     return;
-  for (j = i - 1; j >= 0; j--) {
+  for (j = i - 1, k = i; j >= 0; k = j--) {
+    if (j > 0 && is_pseudo_lr(j - 1))
+      j--; // skip the merged away half
     if (!dops[j].is_store || dops[j].rs1 != dops[i].rs1
-        || abs(cinfo[j].imm - cinfo[j+1].imm) > imm_maxdiff)
+        || abs(cinfo[j].imm - cinfo[k].imm) > imm_maxdiff)
       break;
     count++;
     if (imm_min > cinfo[j].imm)
       imm_min = cinfo[j].imm;
-    if (imm_max < cinfo[j].imm)
-      imm_max = cinfo[j].imm;
+    if (imm_max < cinfo[j].imm + is_pseudo_lr(j) * 3)
+      imm_max = cinfo[j].imm + is_pseudo_lr(j) * 3;
   }
 #if defined(HOST_IMM8)
   int ir = get_reg(i_regs->regmap, INVCP);
@@ -3954,7 +4105,7 @@ static void do_store_smc_check(struct compile_state *st, int i,
 #endif
   (void)count;
 #ifdef INVALIDATE_USE_COND_CALL
-  if (count == 1) {
+  if (count == 1 && !is_pseudo_lr(i)) { // pseudo: may span 2 words
     emit_cmpimm(HOST_TEMPREG, 1);
     emit_callne(invalidate_addr_reg[addr_hr]);
     host_tempreg_release();
@@ -4000,7 +4151,8 @@ static void store_assemble(struct compile_state *st, int i,
       switch (dops[i].opcode) {
       case 0x28: emit_strb_dualindexed(grp_head_ro, addr_hr, tl); break;
       case 0x29: emit_strh_dualindexed(grp_head_ro, addr_hr, tl); break;
-      case 0x2B: emit_str_dualindexed(grp_head_ro, addr_hr, tl); break;
+      case 0x2B: case OP_PSEUDO_SWLR:
+        emit_str_dualindexed(grp_head_ro, addr_hr, tl); break;
       }
     else
       grp_do_store(dops[i].opcode, grp_head_reg(), 0, tl);
@@ -4037,11 +4189,29 @@ static void store_assemble(struct compile_state *st, int i,
     if (addr_hr_io >= 0)
       do_store_word(addr_hr_io, 0, tl, offset_reg, 1);
     break;
+  case OP_PSEUDO_SWLR: // swl+swr, unaligned str
+    type = STORELR_STUB;
+    if (addr_hr_io >= 0)
+#ifdef NO_UNALIGNED_LDST
+      do_store_word_lr(addr_hr_io, tl, offset_reg);
+#else
+      do_store_word(addr_hr_io, 0, tl, offset_reg, 1);
+#endif
+    break;
   default:
     assert(0);
   }
   if (addr_hr_io == HOST_TEMPREG || offset_reg == HOST_TEMPREG)
     host_tempreg_release();
+  if (type == STORELR_STUB) {
+    if (jaddr)
+      add_stub_r(type, jaddr, out, i, addr_hr, i_regs, ccadj_, reglist);
+    else if (inline_slow_io || (c && !ram80x_io))
+      emit_swlr_slow(st, i, i_regs, addr_hr, ccadj_, reglist);
+    if (!c || is_ram_addr(saddr_const))
+      do_store_smc_check(st, i, i_regs, reglist, addr_hr);
+    return;
+  }
   if (jaddr)
     add_stub_r(type, jaddr, out, i, addr_hr, i_regs, ccadj_, reglist);
   else if (inline_slow_io)
@@ -4776,6 +4946,36 @@ static void do_writestub(struct compile_state *st, int n)
   do_write_slow(st, i, i_regs, stubs[n].type, stubs[n].retaddr, rs, adj, reglist, 0);
 }
 
+// merged swl+swr: call the swl and swr handlers in the original order
+static void emit_swlr_slow(struct compile_state *st, int i,
+  const struct regstat *i_regs, int addr, int ccadj, u_int reglist)
+{
+  int rt = get_reg(i_regs->regmap, dops[i].rs2);
+  int cc = get_reg(i_regs->regmap, CCREG);
+  int k;
+  assert(rt >= 0 && addr >= 0);
+  reglist |= (1u << addr) | (1u << rt); // also reloaded for the 2nd call
+  save_regs(reglist);
+  for (k = 0; k < 2; k++) {
+    int swl = k == !cinfo[i].ls_swl_first;
+    if (k && ((1u << addr) | (1u << rt)) & CALLER_SAVE_REGS)
+      restore_regs(reglist); // the args got clobbered, the save area is intact
+    pass_args(addr, rt);
+    if (swl)
+      emit_addimm(0, 3, 0);
+    if (cc < 0)
+      emit_loadreg(CCREG, 2);
+    emit_addimm(cc < 0 ? 2 : cc, ccadj + 1, 2);
+    emit_movimm(st->start + (i + k) * 4, 3);
+    emit_writeword(3, &psxRegs.pc);
+    emit_far_call(swl ? jump_handle_swl : jump_handle_swr);
+    emit_addimm(0, -(ccadj + 1), cc < 0 ? 2 : cc);
+    if (cc < 0)
+      emit_storereg(CCREG, 2);
+  }
+  restore_regs(reglist);
+}
+
 static void do_unalignedwritestub(struct compile_state *st, int n)
 {
   int i=stubs[n].a;
@@ -4785,6 +4985,14 @@ static void do_unalignedwritestub(struct compile_state *st, int n)
   signed char *i_regmap=i_regs->regmap;
   int temp2=get_reg(i_regmap,FTEMP);
   int rt;
+  if (dops[i].opcode == OP_PSEUDO_SWLR) {
+    literal_pool(256);
+    assem_debug("do_unalignedwritestub %x\n", st->start + i*4);
+    set_jump_target(stubs[n].addr, out);
+    emit_swlr_slow(st, i, i_regs, addr, stubs[n].d, stubs[n].e);
+    emit_jmp(stubs[n].retaddr);
+    return;
+  }
   rt=get_reg(i_regmap,dops[i].rs2);
   assert(rt>=0);
   assert(addr>=0);
@@ -8142,6 +8350,46 @@ static noinline void pass1a_disassemble(struct compile_state *st, u_int pagelimi
   st->slen = i;
 }
 
+// 'lwl rt, n+3(rs); lwr rt, n(rs)' (either order) loads the whole
+// unaligned word: turn the 1st into a LOAD (opcode OP_PSEUDO_LWLR), the 2nd a NOP.
+// Same for swl+swr -> STORE (opcode OP_PSEUDO_SWLR)
+static noinline void pass1c_merge_lwlr(struct compile_state *st)
+{
+  int i;
+  for (i = 0; i < st->slen - 1; i++) {
+    int l = i, r = i + 1, ld = dops[i].itype == LOADLR;
+    if (dops[i].itype != (ld ? LOADLR : STORELR) || dops[i+1].itype != dops[i].itype)
+      continue;
+    if (dops[i].opcode == (ld ? 0x26 : 0x2e))
+      l = i + 1, r = i;
+    if (dops[l].opcode != (ld ? 0x22 : 0x2a) || dops[r].opcode != (ld ? 0x26 : 0x2e))
+      continue;
+    if (dops[i].is_ds || dops[i+1].bt || dops[i].rs1 != dops[i+1].rs1
+        || cinfo[l].imm != cinfo[r].imm + 3)
+      continue;
+    if (ld && (dops[i].rt1 != dops[i+1].rt1 || dops[i].rt1 == 0
+               || dops[i].rt1 == dops[i].rs1))
+      continue;
+    if (!ld && dops[i].rs2 != dops[i+1].rs2)
+      continue;
+    dops[i].itype = ld ? LOAD : STORE;
+    dops[i].opcode = ld ? OP_PSEUDO_LWLR : OP_PSEUDO_SWLR;
+    if (ld)
+      dops[i].rs2 = 0;
+    dops[i].ls_type = LS_32;
+    dops[i].may_except = 0;
+    cinfo[i].imm = cinfo[r].imm;
+    cinfo[i].ls_swl_first = !ld && l == i;
+    dops[i+1].itype = NOP;
+    dops[i+1].rs1 = dops[i+1].rs2 = dops[i+1].rt1 = dops[i+1].rt2 = 0;
+    dops[i+1].is_load = dops[i+1].is_delay_load = dops[i+1].is_store = 0;
+    dops[i+1].ls_type = 0;
+    dops[i+1].may_except = 0;
+    cinfo[i+1].imm = 0;
+    i++;
+  }
+}
+
 static noinline void pass1b_bt(struct compile_state *st)
 {
   int i;
@@ -10191,16 +10439,19 @@ static struct block_info *grp_failed_block(u_int addr)
 static int grp_store_needs_smc(const struct compile_state *st, int i)
 {
   // must match do_store_smc_check()
+  int n = i + 1 + is_pseudo_lr(i);
   if (HACK_ENABLED(NDHACK_NO_SMC_CHECK) || dops[i].rs1 == 29)
     return 0;
-  if (i < st->slen - 1 && dops[i+1].is_store && dops[i+1].rs1 == dops[i].rs1
-      && abs(cinfo[i+1].imm - cinfo[i].imm) <= 32)
+  if (n < st->slen && dops[n].is_store && dops[n].rs1 == dops[i].rs1
+      && abs(cinfo[n].imm - cinfo[i].imm) <= 32)
     return 0;
   return 1;
 }
 
 static int grp_size(int op)
 {
+  if (op == OP_PSEUDO_LWLR || op == OP_PSEUDO_SWLR)
+    return 4;
   return (op & 3) == 3 || (op & 0x30) == 0x30 ? 4 : 1 << (op & 3); // lwc2/swc2: 4
 }
 
@@ -10217,6 +10468,10 @@ static int grp_member_ok(const struct compile_state *st, int h, int j)
     return 0;
   if (dops[j].is_ds || dops[j].may_except || dops[j].rs1 != dops[h].rs1)
     return 0;
+#ifdef NO_UNALIGNED_LDST
+  if (is_pseudo_lr(j)) // not handled
+    return 0;
+#endif
   if (j > h && dops[j].bt)
     return 0;
 #if defined(__aarch64__)
@@ -10251,6 +10506,7 @@ static int grp_gap_ok(const struct compile_state *st, int h, int j)
       return 0;
     break;
   case ALU: case SHIFTIMM: case MOV:
+  case NOP: // also the merged away half of lwl+lwr, swl+swr
     break;
   default:
     return 0;
@@ -10442,6 +10698,7 @@ restart:
   }
 
   int clear_hack_addr = apply_hacks(&st);
+  pass1c_merge_lwlr(&st); // after the hacks, F1 one looks for swl/swr
 
   /* Pass 2 - unneeded, register dependencies */
 
@@ -10695,6 +10952,9 @@ restart:
         break;
       case ALIGNMENT_STUB:
         do_alignmentstub(&st, i);
+        break;
+      case LOADWU_STUB:
+        do_lwlrstub(&st, i);
         break;
       case GRPFAIL_STUB:
         do_grpstub(&st, i);

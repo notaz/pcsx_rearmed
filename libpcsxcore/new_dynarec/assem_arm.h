@@ -37,7 +37,9 @@
 extern char *invc_ptr;
 
 // note: max due to branch encoding: arm 32M, arm64 128M
+#ifndef TARGET_SIZE_2
 #define TARGET_SIZE_2 24 // 2^24 = 16 megabytes
+#endif
 
 struct tramp_insns
 {

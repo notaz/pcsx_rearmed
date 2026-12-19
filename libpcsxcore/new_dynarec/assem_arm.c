@@ -501,6 +501,12 @@ static void emit_orrshl_imm(u_int rs,u_int imm,u_int rt)
   output_w32(0xe1800000|rd_rn_rm(rt,rt,rs)|(imm<<7));
 }
 
+static attr_unused void emit_orrshl_reg(u_int rs, u_int shift, u_int rt)
+{
+  assem_debug("orr %s,%s,%s,lsl %s\n",regname[rt],regname[rt],regname[rs],regname[shift]);
+  output_w32(0xe1800010|rd_rn_rm(rt,rt,rs)|(shift<<8));
+}
+
 static void emit_orrshr_imm(u_int rs,u_int imm,u_int rt)
 {
   assert(rs<16);
