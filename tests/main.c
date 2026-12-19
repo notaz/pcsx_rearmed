@@ -568,6 +568,7 @@ static const struct {
 #ifndef LIGHTREC // https://github.com/pcercuei/lightrec/issues/35
     { "cpu_delay_j0", cpu_delay_j0 },
     { "cpu_delay_j1", cpu_delay_j1 },
+    { "cpu_delay_jr", cpu_delay_jr },
 #endif
     { "smc_sw_reg",   smc_sw_reg },
     { "smc_sw_reg_k1", smc_sw_reg_k1 },

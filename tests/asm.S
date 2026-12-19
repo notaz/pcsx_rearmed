@@ -76,6 +76,23 @@ FUNCTION(cpu_delay_j1):
     nop
 
 
+# 'lw $ra; jr $ra' as a branch target inside a block (Felony 11-79)
+FUNCTION(cpu_delay_jr):
+    move  $t0, $ra
+    addiu $sp, -8
+    la    $t1, 1f
+    sw    $t1, 0($sp)
+    bnez  $t1, 0f
+    li    $v0, 0
+0:
+    lw    $ra, 0($sp)  # the jr still sees the old $ra
+    jr    $ra
+    addiu $sp, 8
+1: # load delay ignored
+    jr    $t0
+    li    $v0, 1
+
+
 # u32 out[17]: IR0-3, SXY0-2, SXYP, SZ0-3, MAC0-3, FLAG
 .macro gte_store_rtps_regs
     swc2  $8,   0*4($a0)
