@@ -1820,6 +1820,8 @@ static void do_write_slow(struct compile_state *st, int i, const struct regstat 
   void *handler_jump = NULL, *restore_jump = NULL, *end_jump = NULL;
   int rtmp, temp = -1, temp2 = HOST_TEMPREG, regs_saved = 0;
   int jmp2_cond, reglist2 = reglist | (1<<rs) | (1<<rt);
+  // the smc check after the write needs the invalid_code reg intact
+  int ir = do_smc_check ? get_reg(i_regmap, INVCP) : -1;
   assert(rs >= 0);
   assert(rt >= 0);
   for(rtmp=0;rtmp<=12;rtmp++) {
@@ -1831,10 +1833,10 @@ static void do_write_slow(struct compile_state *st, int i, const struct regstat 
     save_regs(reglist);
     regs_saved=1;
     for(rtmp=0;rtmp<=3;rtmp++)
-      if(rtmp!=rs&&rtmp!=rt)
+      if(rtmp!=rs&&rtmp!=rt&&rtmp!=ir)
         {temp=rtmp;break;}
   }
-  if((regs_saved||(reglist2&8)==0)&&temp!=3&&rs!=3&&rt!=3)
+  if((regs_saved||(reglist2&8)==0)&&temp!=3&&rs!=3&&rt!=3&&ir!=3)
     temp2=3;
   emit_readword(&mem_wtab,temp);
   emit_shrimm(rs,12,temp2);
