@@ -383,10 +383,14 @@ endif
 endif
 
 ifeq "$(PLATFORM)" "generic"
+OBJS += frontend/libpicofe/plat_dummy.o
+ifeq "$(HAVE_SDL)" "1"
 OBJS += frontend/libpicofe/in_sdl.o
 #OBJS += frontend/libpicofe/plat_sdl.o
-OBJS += frontend/libpicofe/plat_dummy.o
 OBJS += frontend/plat_sdl.o
+else
+OBJS += frontend/plat_dummy.o
+endif
 $(OBJDIR)/frontend/plat_sdl.o $(OBJDIR)/frontend/libpicofe/plat_sdl.o: CFLAGS += -DSDL_OVERLAY_2X
 $(OBJDIR)/frontend/menu.o: CFLAGS += -DSDL_OVERLAY_2X -DMENU_SHOW_VARSCALER=1
 ifeq "$(HAVE_EVDEV)" "1"
@@ -427,10 +431,14 @@ USE_FRONTEND = 1
 endif
 ifeq "$(PLATFORM)" "miyoo"
 HOMEPATH = /mnt
-OBJS += frontend/libpicofe/in_sdl.o
 OBJS += frontend/libpicofe/linux/in_evdev.o
 OBJS += frontend/libpicofe/plat_dummy.o
+ifeq "$(HAVE_SDL)" "1"
+OBJS += frontend/libpicofe/in_sdl.o
 OBJS += frontend/plat_sdl.o
+else
+OBJS += frontend/plat_dummy.o
+endif
 $(OBJDIR)/frontend/main.o $(OBJDIR)/frontend/menu.o: CFLAGS += -include frontend/320240/ui_miyoo.h
 USE_PLUGIN_LIB = 1
 USE_FRONTEND = 1

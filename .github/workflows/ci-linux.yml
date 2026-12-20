@@ -12,7 +12,7 @@ jobs:
           runner: ubuntu-latest
           #test_args: -nodrc
         - arch: arm64
-          runner: ubuntu-24.04-arm
+          runner: ubuntu-26.04-arm
     env:
       TEST_ARGS: ${{ matrix.test_args }}
     steps:
