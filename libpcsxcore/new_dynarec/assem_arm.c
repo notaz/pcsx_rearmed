@@ -1542,12 +1542,28 @@ static void restore_regs(u_int reglist)
 
 /* Stubs/epilogue */
 
-static void literal_pool(int n)
+#ifndef NDEBUG
+// n passed to literal_pool*() is the max code size emitted until the next
+// call, check it every time (not only when a pool happens to be due)
+static u_char *literal_pool_limit;
+#define literal_pool_reserve(n) \
+  literal_pool_limit = (n) ? (u_char *)out + (n) : NULL
+#define literal_pool_check() \
+  assert(!literal_pool_limit || (u_char *)out <= literal_pool_limit)
+#else
+#define literal_pool_reserve(n)
+#define literal_pool_check()
+#endif
+
+static int literal_pool_due(int n)
 {
-  if(!literalcount) return;
-  if(n) {
-    if((int)out-literals[0][0]<4096-n) return;
-  }
+  if (!literalcount)
+    return 0;
+  return !n || (int)out - literals[0][0] >= 4096 - n;
+}
+
+static void literal_pool_write(void)
+{
   u_int *ptr;
   int i;
   for(i=0;i<literalcount;i++)
@@ -1574,16 +1590,24 @@ static void literal_pool(int n)
   literalcount=0;
 }
 
+static void literal_pool(int n)
+{
+  literal_pool_check();
+  if (literal_pool_due(n))
+    literal_pool_write();
+  literal_pool_reserve(n);
+}
+
 static void literal_pool_jumpover(int n)
 {
-  if(!literalcount) return;
-  if(n) {
-    if((int)out-literals[0][0]<4096-n) return;
+  literal_pool_check();
+  if (literal_pool_due(n)) {
+    void *jaddr = out;
+    emit_jmp(0);
+    literal_pool_write();
+    set_jump_target(jaddr, out);
   }
-  void *jaddr = out;
-  emit_jmp(0);
-  literal_pool(0);
-  set_jump_target(jaddr, out);
+  literal_pool_reserve(n);
 }
 
 // parsed by find_extjump_insn, check_extjump2
@@ -2459,6 +2483,7 @@ static void arch_begin_block(void)
 {
   assert(literalcount == 0);
   literalcount = 0;
+  literal_pool_reserve(0);
 }
 
 // vim:shiftwidth=2:expandtab

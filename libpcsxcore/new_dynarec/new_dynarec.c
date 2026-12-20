@@ -3817,7 +3817,7 @@ static void do_lwlrstub(struct compile_state *st, int n)
   int i = stubs[n].a;
   const struct regstat *i_regs = (void *)stubs[n].c;
   int tl = get_reg_w(i_regs->regmap, dops[i].rt1);
-  literal_pool(256);
+  literal_pool(96);
   assem_debug("do_lwlrstub %x\n", st->start + i*4);
   set_jump_target(stubs[n].addr, out);
   if (tl < 0)
@@ -4036,7 +4036,7 @@ static void do_invstub(struct compile_state *st, int n)
   u_int pc = st->start + stubs[n].e*4;
   u_int rightr = 0;
 
-  literal_pool(20);
+  literal_pool(64);
   assem_debug("do_invstub %x\n", pc);
   set_jump_target(stubs[n].addr, out);
   save_regs(reglist);
@@ -4927,7 +4927,7 @@ static void do_readstub(struct compile_state *st, int n)
   const struct regstat *i_regs = (void *)stubs[n].c;
   int adj = (int)stubs[n].d;
   u_int reglist = stubs[n].e;
-  literal_pool(256);
+  literal_pool(128);
   assem_debug("do_readstub %x\n", st->start + i*4);
   set_jump_target(stubs[n].addr, out);
   do_read_slow(st, i, i_regs, stubs[n].type, stubs[n].retaddr, rs, adj, reglist);
@@ -4940,7 +4940,7 @@ static void do_writestub(struct compile_state *st, int n)
   struct regstat *i_regs = (struct regstat *)stubs[n].c;
   int adj = stubs[n].d;
   u_int reglist = stubs[n].e;
-  literal_pool(256);
+  literal_pool(128);
   assem_debug("do_writestub %x\n", st->start + i*4);
   set_jump_target(stubs[n].addr, out);
   do_write_slow(st, i, i_regs, stubs[n].type, stubs[n].retaddr, rs, adj, reglist, 0);
@@ -4986,7 +4986,7 @@ static void do_unalignedwritestub(struct compile_state *st, int n)
   int temp2=get_reg(i_regmap,FTEMP);
   int rt;
   if (dops[i].opcode == OP_PSEUDO_SWLR) {
-    literal_pool(256);
+    literal_pool(160);
     assem_debug("do_unalignedwritestub %x\n", st->start + i*4);
     set_jump_target(stubs[n].addr, out);
     emit_swlr_slow(st, i, i_regs, addr, stubs[n].d, stubs[n].e);
@@ -5000,7 +5000,7 @@ static void do_unalignedwritestub(struct compile_state *st, int n)
   reglist|=(1<<addr);
   reglist&=~(1<<temp2);
 
-  literal_pool(256);
+  literal_pool(96);
   assem_debug("do_unalignedwritestub %x\n",st->start + i*4);
   set_jump_target(stubs[n].addr, out);
 
@@ -5026,7 +5026,7 @@ static void do_overflowstub(struct compile_state *st, int n)
   int i = stubs[n].a;
   struct regstat *i_regs = (struct regstat *)stubs[n].c;
   int ccadj = stubs[n].d;
-  literal_pool(24);
+  literal_pool(128);
   assem_debug("do_overflowstub %x\n", st->start + i*4);
   set_jump_target(stubs[n].addr, out);
   wb_dirtys(regs[i].regmap, regs[i].dirty);
@@ -5057,7 +5057,7 @@ static void do_grpstub(struct compile_state *st, int n)
   int ccadj = stubs[n].d;
   u_int dirty = i_regs->dirty;
   int cc;
-  literal_pool(512); // recovery + fail path with all regs dirty
+  literal_pool(384); // recovery + fail path with all regs dirty
   assem_debug("do_grpstub %x\n", st->start + i*4);
   set_jump_target(stubs[n].addr, out);
 #ifdef HAVE_GRP
@@ -5148,7 +5148,7 @@ static void do_alignmentstub(struct compile_state *st, int n)
   int is_store = dops[i].itype == STORE || dops[i].opcode == 0x3A; // SWC2
   int cause = (dops[i].opcode & 3) << 28;
   cause |= is_store ? (R3000E_AdES << 2) : (R3000E_AdEL << 2);
-  literal_pool(24);
+  literal_pool(128);
   assem_debug("do_alignmentstub %x\n", st->start + i*4);
   set_jump_target(stubs[n].addr, out);
   wb_dirtys(regs[i].regmap, regs[i].dirty);
@@ -11037,7 +11037,7 @@ restart:
       assem_debug("%p (%d) <- %8x\n", log_addr(st.instr_addr[i]), i, st.start + i*4);
       u_int vaddr = st.start + i*4;
 
-      literal_pool(256);
+      literal_pool(128);
       void *entry = out;
       load_regs_entry(i);
       if (entry == out)
