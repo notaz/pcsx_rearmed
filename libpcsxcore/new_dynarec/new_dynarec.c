@@ -1999,11 +1999,11 @@ void ndrc_patch_link(u_int vaddr, void *insn, void *stub, void *target)
   set_jump_target_far1(insn, target);
   ndrc_add_jump_out(vaddr, stub);
 
-#if defined(__aarch64__) || defined(NO_WRITE_EXEC)
-  // arm64: no syscall concerns, dyna_linker lacks stale detection
-  // w^x: have to do costly permission switching anyway
+  // This used to be skipped on arm32; doing so mostly works, however at least on
+  // Cortex-A53 there are rare crashes (can be easier reproduced by wiping
+  // the whole cache every frame). Perf hit is hardly measurable on real games.
   new_dyna_clear_cache(NDRC_WRITE_OFFSET(insn), NDRC_WRITE_OFFSET(insn_end));
-#endif
+
   //end_tcache_write(insn, insn_end, 1);
   mprotect_w_x(insn, insn_end, 1);
 }

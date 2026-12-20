@@ -162,18 +162,19 @@ FUNCTION(dyna_linker):
 
 	movs	r8, r0
 	beq	0f
-	add	r6, r5, r6, asr #6  /* old target */
-	teq	r0, r6
+	add	r2, r5, r6, asr #6  /* old target */
+#if 0 /* see ndrc_patch_link() */
+	teq	r0, r2
 	bxeq	r0     /* Stale i-cache */
+#endif
 	mov	r0, r4
 	mov	r1, r5
-	mov	r2, r6
 	mov	r3, r8
 	bl	ndrc_patch_link
 	bx	r8
 0:
 	mov	r0, r4
-#endif
+#endif /* block linking */
 	ldr	r1, [fp, #LO_hash_table_ptr]
 	bl	ndrc_get_addr_ht
 	bx	r0
