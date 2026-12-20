@@ -1216,6 +1216,33 @@ static signed char get_reg(const signed char regmap[], signed char r)
 
 #endif
 
+// true if all HOST_REGS entries (including EXCLUDE_REG) are the same
+static int regmap_eq(const signed char a[], const signed char b[])
+{
+  typedef attr_aligned(1) attr_may_alias uintptr_t uptr_u;
+  const uptr_u *au = (const uptr_u *)a;
+  const uptr_u *bu = (const uptr_u *)b;
+  uintptr_t i, d = 0;
+  for (i = 0; i < HOST_REGS / sizeof(*au); i++)
+    d |= au[i] ^ bu[i];
+  i *= sizeof(*au);
+  for (; i < HOST_REGS; i++)
+    d |= (u_char)(a[i] ^ b[i]);
+  return d == 0;
+}
+
+// mask of host regs (except EXCLUDE_REG) that map the same mips reg in a and b
+static u_int regmap_eq_mask(const signed char a[], const signed char b[])
+{
+  u_int hr, m = 0;
+  for (hr = 0; hr < HOST_REGS; hr++)
+    m |= (u_int)(a[hr] == b[hr]) << hr;
+#if EXCLUDE_REG >= 0
+  m &= ~(1u << EXCLUDE_REG);
+#endif
+  return m;
+}
+
 // get reg suitable for writing
 static signed char get_reg_w(const signed char regmap[], signed char r)
 {
@@ -2712,8 +2739,9 @@ static void wb_register(signed char r, const signed char regmap[], u_int dirty)
 
 static void wb_valid(signed char pre[],signed char entry[],u_int dirty_pre,u_int dirty,uint64_t u)
 {
-  //if(dirty_pre==dirty) return;
   int hr, r;
+  if (!(dirty_pre & ~dirty))
+    return;
   for (hr = 0; hr < HOST_REGS; hr++) {
     r = pre[hr];
     if (r < 1 || r > 33 || ((u >> r) & 1))
@@ -5496,6 +5524,8 @@ static int internal_branch(struct compile_state *st, int addr)
 static void wb_invalidate(signed char pre[],signed char entry[],uint64_t dirty,uint64_t u)
 {
   int hr;
+  if (regmap_eq(pre, entry))
+    return;
   for(hr=0;hr<HOST_REGS;hr++) {
     if(hr!=EXCLUDE_REG) {
       if(pre[hr]!=entry[hr]) {
@@ -5548,6 +5578,8 @@ static void load_regs(signed char entry[], signed char regmap[], int rs1, int rs
 static void loop_preload(signed char pre[],signed char entry[])
 {
   int hr;
+  if (regmap_eq(pre, entry))
+    return;
   for (hr = 0; hr < HOST_REGS; hr++) {
     int r = entry[hr];
     if (r >= 0 && pre[hr] != r && get_reg(pre, r) < 0) {
@@ -5725,11 +5757,12 @@ static int get_final_value(struct compile_state *st, int hr, int i, u_int *value
 static void load_consts(struct compile_state *st, signed char pre[],
   signed char regmap[], int i)
 {
+  u_int todo;
   int hr,hr2;
   // propagate loaded constant flags
   if(i==0||dops[i].bt)
     regs[i].loadedconst=0;
-  else {
+  else if (regs[i-1].isconst & regs[i-1].loadedconst & regs[i].isconst) {
     for (hr = 0; hr < HOST_REGS; hr++) {
       if (hr == EXCLUDE_REG || regmap[hr] < 0 || pre[hr] != regmap[hr])
         continue;
@@ -5741,13 +5774,11 @@ static void load_consts(struct compile_state *st, signed char pre[],
     }
   }
   // Load 32-bit regs
-  for(hr=0;hr<HOST_REGS;hr++) {
-    if(hr!=EXCLUDE_REG&&regmap[hr]>=0) {
-      //if(entry[hr]!=regmap[hr]) {
-      if(!((regs[i].loadedconst>>hr)&1)) {
-        assert(regmap[hr]<64);
-        if(((regs[i].isconst>>hr)&1)&&regmap[hr]>0) {
-          u_int value, similar=0;
+  todo = regs[i].isconst & ~regs[i].loadedconst;
+  for (hr = 0; hr < HOST_REGS && (todo >> hr); hr++) {
+    if (((todo >> hr) & 1) && hr != EXCLUDE_REG && regmap[hr] > 0) {
+          u_int value, similar = 0;
+          assert(regmap[hr] < 64);
           if(get_final_value(st, hr, i, &value)) {
             // see if some other register has similar value
             for(hr2=0;hr2<HOST_REGS;hr2++) {
@@ -5773,8 +5804,6 @@ static void load_consts(struct compile_state *st, signed char pre[],
             }
           }
           regs[i].loadedconst|=1<<hr;
-        }
-      }
     }
   }
 }
@@ -9153,12 +9182,15 @@ static noinline void pass3_register_alloc(struct compile_state *st)
       regs[i].isconst=current.isconst;
       memcpy(constmap[i],current_constmap,sizeof(constmap[i]));
     }
-    for(hr=0;hr<HOST_REGS;hr++) {
-      if(hr!=EXCLUDE_REG&&regs[i].regmap[hr]>=0) {
-        if(regmap_pre[i][hr]!=regs[i].regmap[hr]) {
-          regs[i].wasconst&=~(1<<hr);
+    {
+      u_int clear = 0;
+      for (hr = 0; hr < HOST_REGS; hr++) {
+        if (hr != EXCLUDE_REG && regs[i].regmap[hr] >= 0) {
+          if (regmap_pre[i][hr] != regs[i].regmap[hr])
+            clear |= 1u << hr;
         }
       }
+      regs[i].wasconst &= ~clear;
     }
     //regs[i].waswritten=current.waswritten;
   }
@@ -9166,8 +9198,9 @@ static noinline void pass3_register_alloc(struct compile_state *st)
 
 static noinline void pass4_cull_unused_regs(struct compile_state *st)
 {
+  const u_int hr_mask = (1u << HOST_REGS) - 1;
   u_int last_needed_regs[4] = {0,0,0,0};
-  u_int nr=0;
+  u_int nr = 0, m;
   int i;
 
   for (i = st->slen - 1; i >= 0; i--)
@@ -9199,8 +9232,9 @@ static noinline void pass4_cull_unused_regs(struct compile_state *st)
       {
         if(i<st->slen-2) {
           nr |= last_needed_regs[(i+2) & 3];
-          for(hr=0;hr<HOST_REGS;hr++)
+          for (m = nr & hr_mask; m; m &= m - 1) // loop set bits in nr
           {
+            hr = __builtin_ctz(m);
             if(regmap_pre[i+2][hr]>=0&&get_reg(regs[i+2].regmap_entry,regmap_pre[i+2][hr])<0) nr&=~(1<<hr);
             //if((regmap_entry[i+2][hr])>=0) if(!((nr>>hr)&1)) printf("%x-bogus(%d=%d)\n",st->start+i*4,hr,regmap_entry[i+2][hr]);
           }
@@ -9233,7 +9267,8 @@ static noinline void pass4_cull_unused_regs(struct compile_state *st)
     else // Non-branch
     {
       if(i<st->slen-1) {
-        for(hr=0;hr<HOST_REGS;hr++) {
+        for (m = nr & hr_mask; m; m &= m - 1) {
+          hr = __builtin_ctz(m);
           if(regmap_pre[i+1][hr]>=0&&get_reg(regs[i+1].regmap_entry,regmap_pre[i+1][hr])<0) nr&=~(1<<hr);
           if(regs[i].regmap[hr]!=regmap_pre[i+1][hr]) nr&=~(1<<hr);
           if(regs[i].regmap[hr]!=regmap_pre[i][hr]) nr&=~(1<<hr);
@@ -9260,13 +9295,14 @@ static noinline void pass4_cull_unused_regs(struct compile_state *st)
     }
 
     if (i > 0 && !dops[i].bt && regs[i].wasdirty)
-    for(hr=0;hr<HOST_REGS;hr++)
+    for (m = regs[i].wasdirty & hr_mask; m; m &= m - 1)
     {
+      hr = __builtin_ctz(m);
       // Don't store a register immediately after writing it,
       // may prevent dual-issue.
       // But do so if this is a branch target, otherwise we
       // might have to load the register before the branch.
-      if((regs[i].wasdirty>>hr)&1) {
+      {
         if((regmap_pre[i][hr]>0&&!((st->unneeded_reg[i]>>regmap_pre[i][hr])&1))) {
           if(dops[i-1].rt1==regmap_pre[i][hr]) nr|=1<<hr;
           if(dops[i-1].rt2==regmap_pre[i][hr]) nr|=1<<hr;
@@ -9286,93 +9322,102 @@ static noinline void pass4_cull_unused_regs(struct compile_state *st)
     last_needed_regs[i & 3] = nr;
 
     // Deallocate unneeded registers
-    for(hr=0;hr<HOST_REGS;hr++)
+    if (dops[i].is_jump)
     {
-      if(!((nr>>hr)&1)) {
+      int map1 = 0, map2 = 0, temp = 0; // or -1 ??
+      int keep_pre2 = !dops[i].is_ujump && i < st->slen-2;
+      signed char rs1 = dops[i].rs1, rs2 = dops[i].rs2;
+      signed char rt1 = dops[i].rt1, rt2 = dops[i].rt2;
+      signed char ds_rs1 = dops[i+1].rs1, ds_rs2 = dops[i+1].rs2;
+      signed char ds_rt1 = dops[i+1].rt1, ds_rt2 = dops[i+1].rt2;
+      if (dops[i+1].is_load || dops[i+1].is_store)
+        map1 = ROREG;
+      if (dops[i+1].is_store)
+        map2 = INVCP;
+      if(dops[i+1].itype==LOADLR || dops[i+1].itype==STORELR || dops[i+1].itype==C2LS)
+        temp = FTEMP;
+      for (m = ~nr & hr_mask; m; m &= m - 1)
+      {
+        hr = __builtin_ctz(m);
         if(regs[i].regmap_entry[hr]!=CCREG) regs[i].regmap_entry[hr]=-1;
-        if(dops[i].is_jump)
+        if(regs[i].regmap[hr]!=rs1 && regs[i].regmap[hr]!=rs2 &&
+           regs[i].regmap[hr]!=rt1 && regs[i].regmap[hr]!=rt2 &&
+           regs[i].regmap[hr]!=ds_rt1 && regs[i].regmap[hr]!=ds_rt2 &&
+           regs[i].regmap[hr]!=ds_rs1 && regs[i].regmap[hr]!=ds_rs2 &&
+           regs[i].regmap[hr]!=temp && regs[i].regmap[hr]!=PTEMP &&
+           regs[i].regmap[hr]!=RHASH && regs[i].regmap[hr]!=RHTBL &&
+           regs[i].regmap[hr]!=RTEMP && regs[i].regmap[hr]!=CCREG &&
+           regs[i].regmap[hr]!=map1 && regs[i].regmap[hr]!=map2)
         {
-          int map1 = 0, map2 = 0, temp = 0; // or -1 ??
-          if (dops[i+1].is_load || dops[i+1].is_store)
-            map1 = ROREG;
-          if (dops[i+1].is_store)
-            map2 = INVCP;
-          if(dops[i+1].itype==LOADLR || dops[i+1].itype==STORELR || dops[i+1].itype==C2LS)
-            temp = FTEMP;
-          if(regs[i].regmap[hr]!=dops[i].rs1 && regs[i].regmap[hr]!=dops[i].rs2 &&
-             regs[i].regmap[hr]!=dops[i].rt1 && regs[i].regmap[hr]!=dops[i].rt2 &&
-             regs[i].regmap[hr]!=dops[i+1].rt1 && regs[i].regmap[hr]!=dops[i+1].rt2 &&
-             regs[i].regmap[hr]!=dops[i+1].rs1 && regs[i].regmap[hr]!=dops[i+1].rs2 &&
-             regs[i].regmap[hr]!=temp && regs[i].regmap[hr]!=PTEMP &&
-             regs[i].regmap[hr]!=RHASH && regs[i].regmap[hr]!=RHTBL &&
-             regs[i].regmap[hr]!=RTEMP && regs[i].regmap[hr]!=CCREG &&
-             regs[i].regmap[hr]!=map1 && regs[i].regmap[hr]!=map2)
+          regs[i].regmap[hr]=-1;
+          regs[i].isconst&=~(1<<hr);
+          regs[i].dirty&=~(1<<hr);
+          regs[i+1].wasdirty&=~(1<<hr);
+          if(branch_regs[i].regmap[hr]!=rs1 && branch_regs[i].regmap[hr]!=rs2 &&
+             branch_regs[i].regmap[hr]!=rt1 && branch_regs[i].regmap[hr]!=rt2 &&
+             branch_regs[i].regmap[hr]!=ds_rt1 && branch_regs[i].regmap[hr]!=ds_rt2 &&
+             branch_regs[i].regmap[hr]!=ds_rs1 && branch_regs[i].regmap[hr]!=ds_rs2 &&
+             branch_regs[i].regmap[hr]!=temp && branch_regs[i].regmap[hr]!=PTEMP &&
+             branch_regs[i].regmap[hr]!=RHASH && branch_regs[i].regmap[hr]!=RHTBL &&
+             branch_regs[i].regmap[hr]!=RTEMP && branch_regs[i].regmap[hr]!=CCREG &&
+             branch_regs[i].regmap[hr]!=map1 && branch_regs[i].regmap[hr]!=map2)
           {
+            branch_regs[i].regmap[hr]=-1;
+            branch_regs[i].regmap_entry[hr]=-1;
+            if (keep_pre2) {
+              regmap_pre[i+2][hr]=-1;
+              regs[i+2].wasconst&=~(1<<hr);
+            }
+          }
+        }
+      }
+    }
+    else
+    {
+      // Non-branch
+      int map1 = -1, map2 = -1, temp = -1;
+      int has_next = i < st->slen-1 && !dops[i].is_ds;
+      signed char rs1 = dops[i].rs1, rs2 = dops[i].rs2;
+      signed char rt1 = dops[i].rt1, rt2 = dops[i].rt2;
+      if (dops[i].is_load || dops[i].is_store)
+        map1 = ROREG;
+      if (dops[i].is_store)
+        map2 = INVCP;
+      if (dops[i].itype==LOADLR || dops[i].itype==STORELR || dops[i].itype==C2LS)
+        temp = FTEMP;
+      for (m = ~nr & hr_mask; m; m &= m - 1)
+      {
+        hr = __builtin_ctz(m);
+        if(regs[i].regmap_entry[hr]!=CCREG) regs[i].regmap_entry[hr]=-1;
+        if(i>0)
+        {
+          if(regs[i].regmap[hr]!=rt1 && regs[i].regmap[hr]!=rt2 &&
+             regs[i].regmap[hr]!=rs1 && regs[i].regmap[hr]!=rs2 &&
+             regs[i].regmap[hr]!=temp && regs[i].regmap[hr]!=map1 && regs[i].regmap[hr]!=map2 &&
+             //(dops[i].itype!=SPAN||regs[i].regmap[hr]!=CCREG)
+             regs[i].regmap[hr] != CCREG)
+          {
+            if (has_next) {
+              assert(regs[i].regmap[hr]<64);
+              if(regmap_pre[i+1][hr]!=-1 || regs[i].regmap[hr]>0)
+              if(regmap_pre[i+1][hr]!=regs[i].regmap[hr])
+              {
+                SysPrintf_lim("fail: %x (%d %d!=%d)\n",
+                  st->start+i*4, hr, regmap_pre[i+1][hr], regs[i].regmap[hr]);
+                assert(regmap_pre[i+1][hr]==regs[i].regmap[hr]);
+              }
+              regmap_pre[i+1][hr]=-1;
+              if(regs[i+1].regmap_entry[hr]==CCREG) regs[i+1].regmap_entry[hr]=-1;
+              regs[i+1].wasconst&=~(1<<hr);
+            }
             regs[i].regmap[hr]=-1;
             regs[i].isconst&=~(1<<hr);
             regs[i].dirty&=~(1<<hr);
             regs[i+1].wasdirty&=~(1<<hr);
-            if(branch_regs[i].regmap[hr]!=dops[i].rs1 && branch_regs[i].regmap[hr]!=dops[i].rs2 &&
-               branch_regs[i].regmap[hr]!=dops[i].rt1 && branch_regs[i].regmap[hr]!=dops[i].rt2 &&
-               branch_regs[i].regmap[hr]!=dops[i+1].rt1 && branch_regs[i].regmap[hr]!=dops[i+1].rt2 &&
-               branch_regs[i].regmap[hr]!=dops[i+1].rs1 && branch_regs[i].regmap[hr]!=dops[i+1].rs2 &&
-               branch_regs[i].regmap[hr]!=temp && branch_regs[i].regmap[hr]!=PTEMP &&
-               branch_regs[i].regmap[hr]!=RHASH && branch_regs[i].regmap[hr]!=RHTBL &&
-               branch_regs[i].regmap[hr]!=RTEMP && branch_regs[i].regmap[hr]!=CCREG &&
-               branch_regs[i].regmap[hr]!=map1 && branch_regs[i].regmap[hr]!=map2)
-            {
-              branch_regs[i].regmap[hr]=-1;
-              branch_regs[i].regmap_entry[hr]=-1;
-              if (!dops[i].is_ujump)
-              {
-                if (i < st->slen-2) {
-                  regmap_pre[i+2][hr]=-1;
-                  regs[i+2].wasconst&=~(1<<hr);
-                }
-              }
-            }
           }
         }
-        else
-        {
-          // Non-branch
-          if(i>0)
-          {
-            int map1 = -1, map2 = -1, temp=-1;
-            if (dops[i].is_load || dops[i].is_store)
-              map1 = ROREG;
-            if (dops[i].is_store)
-              map2 = INVCP;
-            if (dops[i].itype==LOADLR || dops[i].itype==STORELR || dops[i].itype==C2LS)
-              temp = FTEMP;
-            if(regs[i].regmap[hr]!=dops[i].rt1 && regs[i].regmap[hr]!=dops[i].rt2 &&
-               regs[i].regmap[hr]!=dops[i].rs1 && regs[i].regmap[hr]!=dops[i].rs2 &&
-               regs[i].regmap[hr]!=temp && regs[i].regmap[hr]!=map1 && regs[i].regmap[hr]!=map2 &&
-               //(dops[i].itype!=SPAN||regs[i].regmap[hr]!=CCREG)
-               regs[i].regmap[hr] != CCREG)
-            {
-              if(i<st->slen-1&&!dops[i].is_ds) {
-                assert(regs[i].regmap[hr]<64);
-                if(regmap_pre[i+1][hr]!=-1 || regs[i].regmap[hr]>0)
-                if(regmap_pre[i+1][hr]!=regs[i].regmap[hr])
-                {
-                  SysPrintf_lim("fail: %x (%d %d!=%d)\n",
-                    st->start+i*4, hr, regmap_pre[i+1][hr], regs[i].regmap[hr]);
-                  assert(regmap_pre[i+1][hr]==regs[i].regmap[hr]);
-                }
-                regmap_pre[i+1][hr]=-1;
-                if(regs[i+1].regmap_entry[hr]==CCREG) regs[i+1].regmap_entry[hr]=-1;
-                regs[i+1].wasconst&=~(1<<hr);
-              }
-              regs[i].regmap[hr]=-1;
-              regs[i].isconst&=~(1<<hr);
-              regs[i].dirty&=~(1<<hr);
-              regs[i+1].wasdirty&=~(1<<hr);
-            }
-          }
-        }
-      } // if needed
-    } // for hr
+      }
+    }
   }
 }
 
@@ -9862,6 +9907,7 @@ static noinline void pass6_clean_registers_r(struct compile_state *st,
   int istart, int iend, int wr)
 {
   u_int start = st->start;
+  u_int hr_mask = (1u << HOST_REGS) - 1;
   int i;
   int r;
   u_int will_dirty_i,will_dirty_next,temp_will_dirty;
@@ -9873,6 +9919,9 @@ static noinline void pass6_clean_registers_r(struct compile_state *st,
     will_dirty_i=will_dirty_next=will_dirty[iend+1];
     wont_dirty_i=wont_dirty_next=wont_dirty[iend+1];
   }
+#if EXCLUDE_REG >= 0
+  hr_mask &= ~(1u << EXCLUDE_REG);
+#endif
   for (i=iend;i>=istart;i--)
   {
     signed char rregmap_i[RRMAP_SIZE];
@@ -10142,25 +10191,15 @@ static noinline void pass6_clean_registers_r(struct compile_state *st,
         if(dops[i].is_jump)
         {
           if (i < iend-1 && !dops[i].is_ujump) {
-            for(r=0;r<HOST_REGS;r++) {
-              if(r!=EXCLUDE_REG) {
-                if(regs[i].regmap[r]==regmap_pre[i+2][r]) {
-                  regs[i+2].wasdirty&=wont_dirty_i|~(1<<r);
-                }else {/*printf("i: %x (%d) mismatch(+2): %d\n",start+i*4,i,r);assert(!((wont_dirty_i>>r)&1));*/}
-              }
-            }
+            u_int m = regmap_eq_mask(regs[i].regmap, regmap_pre[i+2]);
+            regs[i+2].wasdirty &= wont_dirty_i | ~m;
           }
         }
         else
         {
           if(i<iend) {
-            for(r=0;r<HOST_REGS;r++) {
-              if(r!=EXCLUDE_REG) {
-                if(regs[i].regmap[r]==regmap_pre[i+1][r]) {
-                  regs[i+1].wasdirty&=wont_dirty_i|~(1<<r);
-                }else {/*printf("i: %x (%d) mismatch(+1): %d\n",start+i*4,i,r);assert(!((wont_dirty_i>>r)&1));*/}
-              }
-            }
+            u_int m = regmap_eq_mask(regs[i].regmap, regmap_pre[i+1]);
+            regs[i+1].wasdirty &= wont_dirty_i | ~m;
           }
         }
         #endif
@@ -10168,18 +10207,20 @@ static noinline void pass6_clean_registers_r(struct compile_state *st,
     // Deal with changed mappings
     temp_will_dirty=will_dirty_i;
     temp_wont_dirty=wont_dirty_i;
-    for(r=0;r<HOST_REGS;r++) {
-      if(r!=EXCLUDE_REG) {
+    {
+      // unchanged ones (each reg only affects its own bit)
+      u_int m = regmap_eq_mask(regs[i].regmap, regmap_pre[i]);
+      if(wr) {
+        #ifndef DESTRUCTIVE_WRITEBACK
+        regs[i].wasdirty&=wont_dirty_i|~m;
+        #endif
+        regs[i].wasdirty|=will_dirty_i&m;
+      }
+      m = ~m & hr_mask;
+      for (; m; m &= m - 1) {
         int nr;
-        if(regs[i].regmap[r]==regmap_pre[i][r]) {
-          if(wr) {
-            #ifndef DESTRUCTIVE_WRITEBACK
-            regs[i].wasdirty&=wont_dirty_i|~(1<<r);
-            #endif
-            regs[i].wasdirty|=will_dirty_i&(1<<r);
-          }
-        }
-        else if(regmap_pre[i][r]>=0&&(nr=get_rreg(rregmap_i,regmap_pre[i][r]))>=0) {
+        r = __builtin_ctz(m);
+        if(regmap_pre[i][r]>=0&&(nr=get_rreg(rregmap_i,regmap_pre[i][r]))>=0) {
           // Register moved to a different register
           will_dirty_i&=~(1<<r);
           wont_dirty_i&=~(1<<r);

@@ -14,6 +14,7 @@
 # define attr_unused     __attribute__((unused))
 # define nosanitize(x)   __attribute__((no_sanitize(x)))
 # define attr_aligned(x) __attribute__((aligned(x)))
+# define attr_may_alias  __attribute__((may_alias))
 #else
 # define likely(x)       (x)
 # define unlikely(x)     (x)
@@ -23,6 +24,7 @@
 # define attr_unused
 # define nosanitize(x)
 # define attr_aligned(x)
+# define attr_may_alias
 #endif
 #if   defined(__GNUC__) && __GNUC__ >= 11 || (defined(__clang__) && __clang__ >= 7)
 # define no_stackprotector __attribute__((no_stack_protector))
