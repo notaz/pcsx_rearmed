@@ -49,6 +49,11 @@ static Jit g_jit;
 #include "compiler_features.h"
 #include "arm_features.h"
 
+#if !defined(NDEBUG) || defined(DRC_DBG) || defined(DRC_CMP_RUN)
+#define drc_unhandled printf
+#else
+#define drc_unhandled(...)
+#endif
 #ifndef ARRAY_SIZE
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof(x[0]))
 #endif
@@ -4518,7 +4523,7 @@ static void cop2_do_stall_check(struct compile_state *st, u_int op, int i,
     return;
   if (get_reg(i_regs->regmap, CCREG) != HOST_CCREG) {
     // happens occasionally... cc evicted? Don't bother then
-    //printf("no cc %08x\n", st->start + i*4);
+    drc_unhandled("%s: fail %08x (block %08x)\n", __func__, st->start + i*4, st->start);
     return;
   }
   if (!dops[i].bt) {
@@ -4616,6 +4621,7 @@ static void multdiv_prepare_stall(struct compile_state *st, int i,
     return;
   if (get_reg(i_regs->regmap, CCREG) != HOST_CCREG) {
     // happens occasionally... cc evicted? Don't bother then
+    drc_unhandled("%s: fail %08x (block %08x)\n", __func__, st->start + i*4, st->start);
     return;
   }
   for (j = i + 1; j < st->slen; j++) {
@@ -4642,7 +4648,8 @@ static void multdiv_prepare_stall(struct compile_state *st, int i,
   host_tempreg_release();
 }
 
-static void multdiv_do_stall(int i, const struct regstat *i_regs)
+static void multdiv_do_stall(const struct compile_state *st, int i,
+  const struct regstat *i_regs)
 {
   int j, known_cycles = 0;
   u_int reglist = get_host_reglist(i_regs->regmap);
@@ -4653,7 +4660,7 @@ static void multdiv_do_stall(int i, const struct regstat *i_regs)
     return;
   if (get_reg(i_regs->regmap, CCREG) != HOST_CCREG || rtmp < 0) {
     // happens occasionally... cc evicted? Don't bother then
-    //printf("no cc/rtmp %08x\n", start + i*4);
+    drc_unhandled("%s: fail %08x (block %08x)\n", __func__, st->start + i*4, st->start);
     return;
   }
   if (!dops[i].bt) {
@@ -5194,7 +5201,8 @@ void multdiv_assemble(int i,struct regstat *i_regs)
 }
 #endif
 
-static void mov_assemble(int i, const struct regstat *i_regs)
+static void mov_assemble(const struct compile_state *st, int i,
+  const struct regstat *i_regs)
 {
   //if(dops[i].opcode2==0x10||dops[i].opcode2==0x12) { // MFHI/MFLO
   //if(dops[i].opcode2==0x11||dops[i].opcode2==0x13) { // MTHI/MTLO
@@ -5209,7 +5217,7 @@ static void mov_assemble(int i, const struct regstat *i_regs)
     }
   }
   if (dops[i].rs1 == HIREG || dops[i].rs1 == LOREG) // MFHI/MFLO
-    multdiv_do_stall(i, i_regs);
+    multdiv_do_stall(st, i, i_regs);
 }
 
 // call interpreter, exception handler, things that change pc/regs/cycles ...
@@ -5453,7 +5461,7 @@ static int assemble(struct compile_state *st, int i,
       multdiv_prepare_stall(st, i, i_regs, ccadj_);
       break;
     case MOV:
-      mov_assemble(i, i_regs);
+      mov_assemble(st, i, i_regs);
       break;
     case SYSCALL:
       exception_assemble(st, i, i_regs, ccadj_);
@@ -6619,7 +6627,7 @@ static void vsync_hack_assemble(int i, int ld_ofs, int cc)
     regmap[ro] = ROREG;
   tmp = get_reg_temp(regmap);
   if (sp < 0 || (ram_offset && ro < 0) || tmp < 0) {
-    //printf("vsync hack r %d %d %d\n", sp, ro, tmp);
+    drc_unhandled("vsync hack r %d %d %d\n", sp, ro, tmp);
     return;
   }
   assem_debug("; vsync hack\n");
@@ -10442,7 +10450,7 @@ void ndrc_grp_fail(u_int vaddr, u_int start)
 {
   struct block_info *block;
   grp_fails++;
-  SysPrintf_lim("grp fail #%d %08x (block %08x)\n", grp_fails, vaddr, start);
+  drc_unhandled("grp fail #%d %08x (block %08x)\n", grp_fails, vaddr, start);
   for (block = blocks[get_page(start)]; block != NULL; block = block->next_by_vaddr) {
     if (block->start == start && !block->is_dirty) {
       block->flags |= BLOCKF_NO_RESTORE | BLOCKF_NO_GRP;
