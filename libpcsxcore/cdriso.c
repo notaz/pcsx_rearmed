@@ -1086,6 +1086,7 @@ static int handlechd(const char *isofile) {
 	int frame_offset = 150;
 	int file_offset = 0;
 	int is_chd_ext = 0;
+	uint32_t pregap_stored;
 	chd_error err;
 
 	if (strlen(isofile) >= 3) {
@@ -1163,14 +1164,19 @@ static int handlechd(const char *isofile) {
 
 		ti[numtracks].type = !strncmp(md.type, "AUDIO", 5) ? CDRT_CDDA : CDRT_DATA;
 
+		// pregap is only in the chd data if PGTYPE starts with 'V'
+		pregap_stored = md.pgtype[0] == 'V' ? md.pregap : 0;
+		if (pregap_stored > md.frames)
+			pregap_stored = md.frames;
+
 		ti[numtracks].start = frame_offset + md.pregap;
-		ti[numtracks].length = md.frames;
+		ti[numtracks].length = md.frames - pregap_stored;
 
-		ti[numtracks].start_offset = file_offset + md.pregap;
+		ti[numtracks].start_offset = file_offset + pregap_stored;
 
-		// XXX: what about postgap?
-		frame_offset += md.frames;
-		file_offset += md.frames;
+		frame_offset += md.pregap + ti[numtracks].length + md.postgap;
+		// chdman pads each track to a multiple of 4 frames (CD_TRACK_PADDING)
+		file_offset += (md.frames + 3) & ~3;
 	}
 
 	if (numtracks) {
