@@ -257,7 +257,7 @@ struct gpu_unai_inner_t {
 	union {
 	  u32 bgr0888;            // 24 8-bit light for dithered prims
 	  struct {
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 	    u8 pad8, b8, g8, r8;
 #else
 	    u8 r8, g8, b8, pad8;

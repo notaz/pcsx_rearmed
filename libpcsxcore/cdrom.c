@@ -1297,7 +1297,7 @@ void cdrInterrupt(void) {
 
 static void cdrPrepCdda(s16 *buf, int samples)
 {
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 	int i;
 	for (i = 0; i < samples; i++) {
 		buf[i * 2 + 0] = SWAP16(buf[i * 2 + 0]);

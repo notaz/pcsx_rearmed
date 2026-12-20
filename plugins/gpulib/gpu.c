@@ -491,7 +491,7 @@ const unsigned char cmd_lengths[256] =
 
 static inline uint16_t gpu_pixel_mask(uint16_t pixel)
 {
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
   return -(uint16_t)!!(pixel & HTOLE16(0x8000));
 #else
   return (int16_t)pixel >> 15;

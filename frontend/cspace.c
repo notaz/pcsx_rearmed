@@ -17,7 +17,7 @@
  * in favor of NEON version or platform-specific conversion
  */
 
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #define SWAP16(x) __builtin_bswap16(x)
 #define LE16TOHx2(x) ((SWAP16((x) >> 16) << 16) | SWAP16(x))
 #define LE32TOH(x) __builtin_bswap32(x)
@@ -45,7 +45,7 @@ static inline uint32_t bgr888_to_rgb565_pair(const uint8_t * __restrict__ src,
 	r2 = src[o1 + 0] & 0xf8;
 	g2 = src[o1 + 1] & 0xfc;
 	b2 = src[o1 + 2] & 0xf8;
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 	return (r1 << 24) | (g1 << 19) | (b1 << 13) |
 	       (r2 << 8)  | (g2 << 3)  | (b2 >> 3);
 #else
@@ -60,7 +60,7 @@ static inline uint32_t bgr888_to_rgb565_pair(const uint8_t * __restrict__ src,
 
 #elif ((defined(__clang_major__) && __clang_major__ >= 4) \
         || (defined(__GNUC__) && __GNUC__ >= 5)) \
-       && __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
+       && (!defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__)
 
 #include <assert.h>
 
@@ -384,7 +384,7 @@ void bgr_to_uyvy_init(void)
 		int r = (i >> 0) & 0x1f, g = (i >> 5) & 0x1f, b = (i >> 10) & 0x1f;
 		int y = (yuv_ry[r] + yuv_gy[g] + yuv_by[b]) >> 16;
 		yuv_uyvy[i].y = yuv_y[y];
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 		yuv_uyvy[i].vyu = (yuv_v[b-y + 32] << 16) | (yuv_y[y] << 8) | yuv_u[r-y + 32];
 #else
 		yuv_uyvy[i].vyu = (yuv_v[r-y + 32] << 16) | (yuv_y[y] << 8) | yuv_u[b-y + 32];
@@ -434,7 +434,7 @@ void bgr555_to_uyvy(void *d, const void *s, int pixels, int x2)
 			const struct uyvy *uyvy1 = yuv_uyvy + (src[1] & 0x7fff);
 			const struct uyvy *uyvy2 = yuv_uyvy + (src[2] & 0x7fff);
 			const struct uyvy *uyvy3 = yuv_uyvy + (src[3] & 0x7fff);
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 			dst[0] = uyvy0->y | (uyvy0->vyu << 8);
 			dst[1] = uyvy1->y | (uyvy1->vyu << 8);
 			dst[2] = uyvy2->y | (uyvy2->vyu << 8);
@@ -453,7 +453,7 @@ void bgr555_to_uyvy(void *d, const void *s, int pixels, int x2)
 			const struct uyvy *uyvy1 = yuv_uyvy + (src[1] & 0x7fff);
 			const struct uyvy *uyvy2 = yuv_uyvy + (src[2] & 0x7fff);
 			const struct uyvy *uyvy3 = yuv_uyvy + (src[3] & 0x7fff);
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 			dst[0] = uyvy1->y | (uyvy0->vyu << 8);
 			dst[1] = uyvy3->y | (uyvy2->vyu << 8);
 #else

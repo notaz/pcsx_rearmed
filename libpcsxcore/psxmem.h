@@ -27,7 +27,7 @@ extern "C" {
 #include "psxcommon.h"
 #include "r3000a.h"
 
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 
 #define SWAP16(v) __builtin_bswap16(v)
 #define SWAP32(v) __builtin_bswap32(v)

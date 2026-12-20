@@ -31,7 +31,7 @@
 struct PolyVertex {
 	s32 x, y; // Sign-extended 11-bit X,Y coords
 	union {
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 		struct { u8 pad[2], v, u; } tex; // Texture coords (if used)
 #else
 		struct { u8 u, v, pad[2]; } tex; // Texture coords (if used)
@@ -39,7 +39,7 @@ struct PolyVertex {
 		u32 tex_word;
 	};
 	union {
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 		struct { u8 pad, b, g, r; } col; // 24-bit RGB color (if used)
 #else
 		struct { u8 r, g, b, pad; } col; // 24-bit RGB color (if used)
@@ -192,7 +192,7 @@ GPU_INLINE gcol_t polyGouraudInc(s32 dr, s32 dg, s32 db)
 #if defined(HAVE_ARMV6)
 	inc = (gcol_t){{ (u16)dr, (u16)dg, (u16)db, 0 }};
 #elif defined(__SIZEOF_SIZE_T__) && __SIZEOF_SIZE_T__ == 4
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 	inc.raw32[0] = ((u32)dr << 16) + (u32)dg;
 	inc.raw32[1] = (u32)db << 16;
 #else
@@ -200,7 +200,7 @@ GPU_INLINE gcol_t polyGouraudInc(s32 dr, s32 dg, s32 db)
 	inc.raw32[1] = (u32)db;
 #endif
 #else
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 	inc.raw = ((u64)(s64)dr << 48) + ((u64)(s64)dg << 32) + ((u64)(s64)db << 16);
 #else
 	inc.raw = (u64)(s64)dr + ((u64)(s64)dg << 16) + ((u64)(s64)db << 32);

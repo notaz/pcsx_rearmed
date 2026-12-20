@@ -701,7 +701,7 @@ static inline force_inline void gteMVMVA(psxCP2Regs *regs,
 	const s32 *cvp = (s32 *)&regs->CP2C.r[(cv << 3) + 5];
 	const s32 cv3[3] = { 0, 0, 0 };
 	s16 mx3[9];
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 	const s16 v0[3] = { VX(v), VY(v), VZ(v) };
 	int i;
 
@@ -810,7 +810,7 @@ static inline force_inline void runColor1(psxCP2Regs *regs, u32 *flags, int shif
 	s32 mac1, mac2, mac3;
 	s32 ir1, ir2, ir3;
 	s32 vx, vy, vz;
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 	const s16 color_matrix[9] = { gteLR1, gteLR2, gteLR3,
 		gteLG1, gteLG2, gteLG3, gteLB1, gteLB2, gteLB3 };
 #else
@@ -1088,7 +1088,7 @@ static inline void runColor3(psxCP2Regs *regs, int shift, int lm, int is_cdp)
 	s32 mac1, mac2, mac3;
 	s32 ir1, ir2, ir3;
 	u32 flags;
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 	const s16 color_matrix[9] = { gteLR1, gteLR2, gteLR3,
 		gteLG1, gteLG2, gteLG3, gteLB1, gteLB2, gteLB3 };
 #else

@@ -32,7 +32,7 @@ extern "C" {
 
 #define CMD_BUFFER_LEN          1024
 
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #define HTOLE32(x) __builtin_bswap32(x)
 #define HTOLE16(x) __builtin_bswap16(x)
 #define LE32TOH(x) __builtin_bswap32(x)

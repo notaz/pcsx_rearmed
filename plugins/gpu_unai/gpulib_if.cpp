@@ -669,7 +669,7 @@ breakloop:
 
 void renderer_sync_ecmds(u32 *ecmds_)
 {
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
   // the funcs below expect LE
   uint32_t i, ecmds[8];
   for (i = 1; i <= 6; i++)

@@ -827,7 +827,7 @@ void gpu_async_sync_ecmds(struct psx_gpu *gpu)
     renderer_sync_ecmds(agpu->ex_regs);
     return;
   }
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
   uint32_t i, ecmds[8];
   for (i = 1; i <= 6; i++)
     ecmds[i] = HTOLE32(ecmds_[i]);
