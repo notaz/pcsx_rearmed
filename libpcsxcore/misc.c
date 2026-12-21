@@ -382,10 +382,8 @@ int LoadCdromFile(const char *filename, int full, EXE_HEADER *head, u8 *time_bcd
 	memcpy(head, buf + 12, sizeof(EXE_HEADER));
 
 	if (full) {
-		size = SWAP32(head->t_size);
+		u32 size0 = size = SWAP32(head->t_size);
 		addr = SWAP32(head->t_addr);
-
-		psxCpu->Clear(addr, size / 4);
 
 		while (size & ~2047) {
 			READTRACK();
@@ -398,6 +396,8 @@ int LoadCdromFile(const char *filename, int full, EXE_HEADER *head, u8 *time_bcd
 			size -= 2048;
 			addr += 2048;
 		}
+		psxCpu->Clear(addr, size0 / 4);
+
 		// exe from cd doesn't count as manually loaded
 		free(manuallyLoadedExePath);
 		manuallyLoadedExePath = NULL;

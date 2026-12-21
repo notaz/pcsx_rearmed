@@ -1908,8 +1908,8 @@ static int invalidate_range(u_int start, u_int end,
   u_int end_m = pmmask(end - 1);
   u_int inv_start, inv_end;
   u_int blk_start_m, blk_end_m;
+  int hit = 0, unchanged = 0;
   u_int page;
-  int hit = 0;
 
   // additional area without code (to supplement invalid_code[]), [start, end)
   // avoids excessive ndrc_write_invalidate*() calls
@@ -1935,6 +1935,14 @@ static int invalidate_range(u_int start, u_int end,
       }
       if (!block->source) // "hack" block - leave it alone
         continue;
+      else {
+        u_int os = max(start_m, blk_start_m) - blk_start_m;
+        u_int oe = min(end_m + 1, blk_end_m) - blk_start_m;
+        if (!memcmp((u_char *)block->source + os, (u_char *)block->copy + os, oe - os)) {
+          unchanged = 1;
+          continue;
+        }
+      }
 
       hit++;
       invalidate_block(block);
@@ -1942,7 +1950,7 @@ static int invalidate_range(u_int start, u_int end,
     }
   }
 
-  if (!hit && last_block && last_block->source) {
+  if (!hit && !unchanged && last_block && last_block->source) {
     // could be some leftover unused block, uselessly trapping writes
     last_block->inv_near_misses++;
     if (last_block->inv_near_misses > 128) {
@@ -1956,7 +1964,10 @@ static int invalidate_range(u_int start, u_int end,
     mini_ht_clear();
   }
 
-  if (inv_start <= (start_m & ~0xfff) && inv_end >= (start_m | 0xfff))
+  if (unchanged)
+    // live code at the write location, further writes must be checked
+    inv_start = 1, inv_end = 0;
+  else if (inv_start <= (start_m & ~0xfff) && inv_end >= (start_m | 0xfff))
     // the whole page is empty now
     mark_invalid_code(start, 1, 1);
 
