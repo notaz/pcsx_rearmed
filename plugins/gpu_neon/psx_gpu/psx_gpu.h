@@ -233,6 +233,11 @@ typedef struct
   u8 texture_4bpp_cache[32][256 * 256];
   u8 texture_8bpp_even_cache[16][256 * 256];
   u8 texture_8bpp_odd_cache[16][256 * 256];
+
+  // enhancement stuff that asm doesn't need, native coordinates, inclusive
+  struct psx_gpu_rect {
+    s16 x0, y0, x1, y1;
+  } enh_clip;                        // enhanced drawing area
 } psx_gpu_struct;
 
 typedef struct __attribute__((aligned(16)))

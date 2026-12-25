@@ -913,7 +913,7 @@ static int select_enhancement_buf_index(psx_gpu_struct *psx_gpu, s32 x, s32 y)
 #define select_enhancement_buf_by_index(psx_gpu_, i_) \
   ((psx_gpu_)->enhancement_buf_ptr + ((i_) << 20))
 
-static void *select_enhancement_buf_ptr(psx_gpu_struct *psx_gpu, s32 x, s32 y)
+static inline void *select_enhancement_buf_ptr(psx_gpu_struct *psx_gpu, s32 x, s32 y)
 {
   int i = select_enhancement_buf_index(psx_gpu, x, y);
   return i >= 0 ? select_enhancement_buf_by_index(psx_gpu, i) : NULL;
@@ -923,7 +923,24 @@ static void select_enhancement_buf(psx_gpu_struct *psx_gpu)
 {
   s32 x = psx_gpu->saved_viewport_start_x + 16;
   s32 y = psx_gpu->saved_viewport_start_y + 16;
-  psx_gpu->enhancement_current_buf_ptr = select_enhancement_buf_ptr(psx_gpu, x, y);
+  int i = select_enhancement_buf_index(psx_gpu, x, y);
+  struct psx_gpu_rect *clip = &psx_gpu->enh_clip;
+  const struct psx_gpu_scanout *s;
+
+  psx_gpu->enhancement_current_buf_ptr = NULL;
+  if (i < 0)
+    return;
+  psx_gpu->enhancement_current_buf_ptr = select_enhancement_buf_by_index(psx_gpu, i);
+
+  // The drawing area may be larger than what a buffer can hold: x wraps
+  // to other lines there, and there can only be MAX_SPANS lines.
+  s = &psx_gpu->enhancement_scanouts[i];
+  clip->x0 = max(psx_gpu->saved_viewport_start_x, s->x);
+  clip->y0 = max(psx_gpu->saved_viewport_start_y, s->y);
+  clip->x1 = min(psx_gpu->saved_viewport_end_x,
+                 s->x + (1024 >> psx_gpu->enhancement_shift_x) - 1);
+  clip->y1 = min(psx_gpu->saved_viewport_end_y,
+                 clip->y0 + (MAX_SPANS >> psx_gpu->enhancement_shift_y) - 1);
 }
 
 #define enhancement_disable() { \
@@ -937,17 +954,18 @@ static void select_enhancement_buf(psx_gpu_struct *psx_gpu)
 
 static int enhancement_enable(psx_gpu_struct *psx_gpu)
 {
+  const struct psx_gpu_rect *clip = &psx_gpu->enh_clip;
   if (!psx_gpu->enhancement_current_buf_ptr)
+    return 0;
+  if (clip->x0 > clip->x1 || clip->y0 > clip->y1)
     return 0;
   u32 sx = psx_gpu->enhancement_shift_x;
   u32 sy = psx_gpu->enhancement_shift_y;
   psx_gpu->vram_out_ptr = psx_gpu->enhancement_current_buf_ptr;
-  psx_gpu->viewport_start_x = psx_gpu->saved_viewport_start_x << sx;
-  psx_gpu->viewport_start_y = psx_gpu->saved_viewport_start_y << sy;
-  psx_gpu->viewport_end_x = (psx_gpu->saved_viewport_end_x << sx) + sx;
-  psx_gpu->viewport_end_y = (psx_gpu->saved_viewport_end_y << sy) + sy;
-  if (psx_gpu->viewport_end_x - psx_gpu->viewport_start_x + 1 > 1024)
-    psx_gpu->viewport_end_x = psx_gpu->viewport_start_x + 1023;
+  psx_gpu->viewport_start_x = clip->x0 << sx;
+  psx_gpu->viewport_start_y = clip->y0 << sy;
+  psx_gpu->viewport_end_x = (clip->x1 << sx) + sx;
+  psx_gpu->viewport_end_y = (clip->y1 << sy) + sy;
   //psx_gpu->uvrgb_phase = 0x7fff;
   return 1;
 }
@@ -1225,7 +1243,7 @@ u32 gpu_parse_enhanced(psx_gpu_struct *psx_gpu, u32 *list, u32 size, u32 *ex_reg
 
         i1 = select_enhancement_buf_index(psx_gpu, x, y);
         i2 = select_enhancement_buf_index(psx_gpu, x + width - 1, y + height - 1);
-        if (i1 < 0 || i1 != i2) {
+        if (i1 < 0 || i1 != i2 || x + width > 1024 || y + height > 512) {
           sync_enhancement_buffers(x, y, width, height);
           break;
         }

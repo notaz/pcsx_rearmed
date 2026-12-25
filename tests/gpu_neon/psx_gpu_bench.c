@@ -24,6 +24,13 @@
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 #define PCSX
 
+#ifndef min
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#endif
+#ifndef max
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#endif
+
 static void sync_enhancement_buffers(int x, int y, int w, int h) {}
 
 #pragma GCC diagnostic ignored "-Wunused-function"

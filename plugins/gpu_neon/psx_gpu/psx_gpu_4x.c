@@ -445,44 +445,40 @@ void render_sprite_4x(psx_gpu_struct *psx_gpu, s32 x, s32 y, u32 u, u32 v,
 {
   s32 x_right = x + width - 1;
   s32 y_bottom = y + height - 1;
-  s16 end_x;
+  const struct psx_gpu_rect *vp = &psx_gpu->enh_clip;
 
 #ifdef PROFILE
   sprites++;
 #endif
 
-  if(x < psx_gpu->viewport_start_x)
+  if (!psx_gpu->enhancement_current_buf_ptr)
+    return;
+
+  if(x < vp->x0)
   {
-    u32 clip = psx_gpu->viewport_start_x - x;
+    u32 clip = vp->x0 - x;
     x += clip;
     u += clip;
     width -= clip;
   }
 
-  if(y < psx_gpu->viewport_start_y)
+  if(y < vp->y0)
   {
-    s32 clip = psx_gpu->viewport_start_y - y;
+    s32 clip = vp->y0 - y;
     y += clip;
     v += clip;
     height -= clip;
   }
 
-  end_x = psx_gpu->viewport_end_x;
-  if (psx_gpu->enhancement_shift_x &&
-      end_x - psx_gpu->viewport_start_x + 1 > 512)
-    end_x = psx_gpu->viewport_start_x + 511;
+  if(x_right > vp->x1)
+    width -= x_right - vp->x1;
 
-  if(x_right > end_x)
-    width -= x_right - end_x;
-
-  if(y_bottom > psx_gpu->viewport_end_y)
-    height -= y_bottom - psx_gpu->viewport_end_y;
+  if(y_bottom > vp->y1)
+    height -= y_bottom - vp->y1;
 
   if((width <= 0) || (height <= 0))
     return;
 
-  if (!psx_gpu->enhancement_current_buf_ptr)
-    return;
   psx_gpu->vram_out_ptr = psx_gpu->enhancement_current_buf_ptr;
 
   x <<= psx_gpu->enhancement_shift_x;

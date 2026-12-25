@@ -143,6 +143,14 @@ static noinline void sync_enhancement_buffers(int x, int y, int w, int h)
   if (gpu.screen.y < 0)
     s_h -= gpu.screen.y;
   s_w = min(s_w, egpu.enhancement_shift_x ? 512 : 1024);
+  if (right > 1024) {
+    sync_enhancement_buffers(0, y, right - 1024, h);
+    right = 1024;
+  }
+  if (bottom > 512) {
+    sync_enhancement_buffers(x, 0, right - x, bottom - 512);
+    bottom = 512;
+  }
   for (i = 0; i < ARRAY_SIZE(egpu.enhancement_scanouts); i++) {
     const struct psx_gpu_scanout *s = &egpu.enhancement_scanouts[i];
     u16 *dst = select_enhancement_buf_by_index(&egpu, i);
