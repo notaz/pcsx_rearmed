@@ -4362,6 +4362,8 @@ render_block_handler_struct render_sprite_block_handlers[] =
 };
 
 
+#include "psx_gpu_sprite_direct.c"
+
 void render_sprite(psx_gpu_struct *psx_gpu, s32 x, s32 y, u32 u, u32 v,
  s32 *width, s32 *height, u32 flags, u32 color)
 {
@@ -4440,6 +4442,12 @@ void render_sprite(psx_gpu_struct *psx_gpu, s32 x, s32 y, u32 u, u32 v,
 
   if(color == 0x808080)
     render_state |= RENDER_FLAGS_MODULATE_TEXELS;
+
+  if(render_sprite_direct(psx_gpu, x, y, u, v, *width, *height,
+   render_state, 0))
+  {
+    return;
+  }
 
   render_block_handler_struct *render_block_handler =
    &(render_sprite_block_handlers[render_state]);

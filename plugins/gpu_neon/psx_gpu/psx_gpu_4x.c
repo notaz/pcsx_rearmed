@@ -524,6 +524,10 @@ void render_sprite_4x(psx_gpu_struct *psx_gpu, s32 x, s32 y, u32 u, u32 v,
 
   if (psx_gpu->enhancement_shift_x && psx_gpu->enhancement_shift_y)
   {
+    if (render_sprite_direct(psx_gpu, x, y, u, v, width, height,
+        render_state, 1))
+      return;
+
     ((setup_sprite_function_type *)render_block_handler->setup_blocks)
      (psx_gpu, x, y, u, v, width, height, color);
   }
