@@ -194,7 +194,7 @@ static void load_channel(SPUCHAN *d, const SPUCHAN_orig *s, int ch)
  if (s->bNew) spu.dwNewChannel |= 1<<ch;
  d->iSBPos = s->iSBPos;
  if ((uint32_t)d->iSBPos >= 28) d->iSBPos = 27;
- d->spos = s->spos;
+ d->spos = s->spos & 0xffff;
  d->sinc = s->sinc;
  d->sinc_inv = 0;
  if (s->SB[sizeof(s->SB) / sizeof(s->SB[0]) - 1] == SB_FORMAT_MAGIC)
