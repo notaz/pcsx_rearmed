@@ -916,7 +916,7 @@ int LoadState(const char *file) {
 			SPUFreeze_t spu_hdr;
 			u8 spu_part2[SPUFREEZE_F2_MAX_SIZE];
 		};
-	} u;
+	} *u = NULL;
 	unsigned short *spuram = NULL;
 	uint16_t *vram = NULL;
 	boolean hle, oldhle;
@@ -950,6 +950,11 @@ int LoadState(const char *file) {
 		SysPrintf("%s: incompatible savestate version %x\n", file, version);
 		goto cleanup;
 	}
+
+	u = malloc(sizeof(*u));
+	if (!u)
+		goto cleanup;
+
 	oldhle = Config.HLE;
 	Config.HLE = hle;
 
@@ -989,23 +994,23 @@ int LoadState(const char *file) {
 		psxBiosFreeze(0);
 
 	// gpu
-	SaveFuncs.read(f, &u.gpu_hdr, sizeof(u.gpu_hdr));
-	GPU_freeze(0, &u.gpu_hdr, &vram);
+	SaveFuncs.read(f, &u->gpu_hdr, sizeof(u->gpu_hdr));
+	GPU_freeze(0, &u->gpu_hdr, &vram);
 	assert(vram);
 	SaveFuncs.read(f, vram, 1024*512*2);
 	gpuSyncPluginSR();
 
 	// spu
 	SaveFuncs.read(f, &Size, 4);
-	if (sizeof(u.spu_hdr) + 512*1024 < Size &&
-	    (uint32_t)Size <= sizeof(u.spu_hdr) + 512*1024u + sizeof(u.spu_part2))
+	if (sizeof(u->spu_hdr) + 512*1024 < Size &&
+	    (uint32_t)Size <= sizeof(u->spu_hdr) + 512*1024u + sizeof(u->spu_part2))
 	{
 		SPU_freeze(0, NULL, &spuram, NULL, psxRegs.cycle);
 		assert(spuram);
-		SaveFuncs.read(f, &u.spu_hdr, sizeof(u.spu_hdr));
+		SaveFuncs.read(f, &u->spu_hdr, sizeof(u->spu_hdr));
 		SaveFuncs.read(f, spuram, 512*1024);
-		SaveFuncs.read(f, &u.spu_part2, Size - sizeof(u.spu_hdr) - 512*1024);
-		SPU_freeze(0, &u.spu_hdr, &spuram, u.spu_part2, psxRegs.cycle);
+		SaveFuncs.read(f, &u->spu_part2, Size - sizeof(u->spu_hdr) - 512*1024);
+		SPU_freeze(0, &u->spu_hdr, &spuram, u->spu_part2, psxRegs.cycle);
 	}
 	else
 	{
@@ -1039,6 +1044,7 @@ int LoadState(const char *file) {
 cleanup:
 	memset(misc, 0xff, sizeof(*misc));
 	SaveFuncs.close(f);
+	free(u);
 	return result;
 }
 
