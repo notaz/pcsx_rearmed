@@ -348,6 +348,7 @@ long GPUinit(void)
   gpu.state.frame_count = &gpu.zero;
   gpu.state.hcnt = &gpu.zero;
   gpu.cmd_len = 0;
+  gpu.dma.h = 0;
   do_reset(&gpu);
 
   return ret;

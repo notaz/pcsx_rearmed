@@ -107,6 +107,7 @@ void renderer_finish(void)
   }
   egpu.enhancement_buf_ptr = NULL;
   egpu.enhancement_current_buf_ptr = NULL;
+  egpu.num_blocks = 0; // in case someone calls renderer_flush_queues(), etc.
   initialized = 0;
 }
 
