@@ -77,7 +77,7 @@ Rcnt rcnts[4];
 
 void* code_buffer;
 
-static struct lightrec_state *lightrec_state;
+struct lightrec_state *lightrec_state;
 
 static bool use_lightrec_interpreter;
 static bool block_stepping;
