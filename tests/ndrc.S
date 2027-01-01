@@ -432,3 +432,42 @@ FUNCTION(\name):
 
 grp_c2 grp_c2_a
 grp_c2 grp_c2_b
+
+
+# like FlushCache(): stores with the cache isolated must not change RAM.
+# The jump puts the loop in a block of its own, without the first mtc0.
+FUNCTION(isolated_st):
+    lui   $t4, 0xa000
+    lw    $t5, 0x40($t4)
+    lw    $t6, 0x4c($t4)
+    la    $t0, 1f + 0x20000000
+    la    $t2, 2f + 0x20000000
+    jr    $t0          # to kseg1, the code can't be in the isolated cache
+    lui   $t1, 1
+1:
+    mfc0  $t3, $12
+    li    $t0, 0x40
+    li    $t7, 0x5a5a
+    mtc0  $t1, $12
+    nop
+    nop
+    jr    $t2
+    nop
+2:
+    sw    $t7, 0($t0)
+    sw    $t7, 4($t0)
+    sw    $t7, 8($t0)
+    sw    $t7, 12($t0)
+    addiu $t0, 16
+    sltiu $t2, $t0, 0x60
+    bnez  $t2, 2b
+    nop
+    mtc0  $t3, $12
+    nop
+    nop
+    lw    $t0, 0x40($t4)
+    lw    $t1, 0x4c($t4)
+    xor   $t0, $t5
+    xor   $t1, $t6
+    jr    $ra
+    or    $v0, $t0, $t1

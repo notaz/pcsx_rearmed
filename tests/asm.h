@@ -41,6 +41,9 @@ int smc_self(int *unused);
 int rom_ptr_load(int *unused);
 int rom_ptr_store(int *unused);
 
+// stores with the cache isolated, the arg is unused
+int isolated_st(int *unused);
+
 // dynarec load/store groups
 int grp_ld_a(const void *p, int *cnt);
 int grp_ld_b(const void *p, int *cnt);

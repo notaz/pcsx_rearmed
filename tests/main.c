@@ -691,6 +691,7 @@ static const struct {
 #endif
     { "rom_ptr_load",  rom_ptr_load_t },
     { "rom_ptr_store", rom_ptr_store_t },
+    { "isolated_st",   isolated_st },
 };
 
 int main()
