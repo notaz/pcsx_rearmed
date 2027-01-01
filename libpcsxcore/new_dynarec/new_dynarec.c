@@ -10528,6 +10528,10 @@ static int grp_member_ok(const struct compile_state *st, int h, int j)
     return 0;
   if (dops[j].is_ds || dops[j].may_except || dops[j].rs1 != dops[h].rs1)
     return 0;
+  // may be clearing the isolated cache, do_grpstub() would write to RAM
+  if (dops[j].is_store
+      && ((st->start >> 20) == 0xbfc || (st->start >> 24) == 0xa0))
+    return 0;
 #ifdef NO_UNALIGNED_LDST
   if (is_pseudo_lr(j)) // not handled
     return 0;
